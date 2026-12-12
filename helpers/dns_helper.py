@@ -199,14 +199,6 @@ def delete_private_config(path: str | None = None) -> tuple[bool, str]:
     except FileNotFoundError:
         return True, ""
     except OSError as exc:
-        try:
-            fd = os.open(cfg_path, os.O_WRONLY | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0))
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
-        except OSError:
-            pass
         return False, clean_text(str(exc), 120)
 
 
