@@ -3,6 +3,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import shutil
 import ssl
 import stat
@@ -297,11 +298,17 @@ class DnsHelperTests(unittest.TestCase):
                 self.assertTrue(stale_snap.get("staleOrigin"))
                 r_allow = dh.cmd_domain_rule("ads.example.com", "allow", expected_url=srv_url, read_only=False, cfg_path=cfg)
                 self.assertTrue(r_allow["ok"], r_allow)
-                self.assertIn("@@||ads.example.com^", MockDnsHandler.adguard_rules)
+                self.assertIn(r"@@/^ads\.example\.com$/", MockDnsHandler.adguard_rules)
+                self.assertNotIn("@@||ads.example.com^", MockDnsHandler.adguard_rules)
+                # Verify emitted anchored regex matches ONLY the exact hostname, never subdomains
+                rx = re.compile(r"^ads\.example\.com$")
+                self.assertIsNotNone(rx.match("ads.example.com"))
+                self.assertIsNone(rx.match("sub.ads.example.com"))
+                self.assertIsNone(rx.match("notads.example.com"))
                 r_block = dh.cmd_domain_rule("ads.example.com", "block", expected_url=srv_url, read_only=False, cfg_path=cfg)
                 self.assertTrue(r_block["ok"], r_block)
-                self.assertIn("||ads.example.com^", MockDnsHandler.adguard_rules)
-                self.assertNotIn("@@||ads.example.com^", MockDnsHandler.adguard_rules)
+                self.assertIn(r"/^ads\.example\.com$/", MockDnsHandler.adguard_rules)
+                self.assertNotIn(r"@@/^ads\.example\.com$/", MockDnsHandler.adguard_rules)
 
                 # 4. Origin change with blank secret MUST fail locally & NEVER hit spy server!
                 spy_res = dh.cmd_save_config(

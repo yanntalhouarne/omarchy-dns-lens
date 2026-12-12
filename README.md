@@ -7,7 +7,7 @@ Unified AdGuard Home and Pi-hole (v6 & v5) DNS cockpit for the [Omarchy](https:/
 ## Features
 
 - **Live Telemetry, 24h Sparkline & Guarded Pause (`Overview` tab):** Shows queries today, blocked count, blocked ratio, average latency / blocklist size, a 24-hour query & blocked-volume bar sparkline (AdGuard Home & Pi-hole v6), and live protection state with action-bound 2-click **Pause 5m / 15m / 30m** and **Resume** controls (plus an optional `readOnlyMode` setting that hides and refuses all mutating calls).
-- **Searchable Query Log & 2-Click Allow/Block (`Query Log` tab):** Filter live DNS queries by domain, client, or type (`All` / `Blocked` / `Allowed`), and allowlist blocked domains or block allowed domains directly with action-bound 2-click confirmation across AdGuard Home, Pi-hole v6, and Pi-hole v5.
+- **Searchable Query Log & 2-Click Allow/Block (`Query Log` tab):** Filter live DNS queries by domain, client, or type (`All` / `Blocked` / `Allowed`), and allowlist blocked hostnames or block allowed hostnames directly with exact-hostname-only rules and action-bound 2-click confirmation across AdGuard Home, Pi-hole v6, and Pi-hole v5.
 - **Top Lists (`Top Lists` tab):** Visual bar charts of Top Blocked Domains and Top Clients.
 - **Bar Countdown Badge:** Compact status-tinted icon by default (turns amber and displays a live countdown badge automatically whenever protection is paused), or toggle the inline `Icon` / `Pill` switcher in the header to show the live blocked percentage in the bar.
 - **Unified Multi-Provider Support:** Works with **AdGuard Home** (session cookie login), **Pi-hole v6** (`X-FTL-SID` session auth with clean logout), and **Pi-hole v5** (POST form auth).

@@ -717,8 +717,11 @@ def _apply_provider_domain_rule(provider: str, base_url: str, username: str, sec
             raise DnsRequestError(f"AdGuard Home filtering status failed (HTTP {st}).")
         cur = _json_loads_safe(raw) or {}
         rules = [str(r) for r in (cur.get("user_rules") or []) if isinstance(r, str)]
-        allow_rule = f"@@||{domain}^"
-        block_rule = f"||{domain}^"
+        # Use anchored exact-hostname RE2 rules so AdGuard Home matches ONLY the
+        # displayed hostname and never subdomains (unlike ||domain^ / @@||domain^).
+        escaped = domain.replace(".", r"\.")
+        allow_rule = f"@@/^{escaped}$/"
+        block_rule = f"/^{escaped}$/"
         target_rule = allow_rule if action == "allow" else block_rule
         opposite_rule = block_rule if action == "allow" else allow_rule
         updated = [r for r in rules if r.strip() not in (target_rule, opposite_rule)]
