@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.yanntalhouarne.dns-lens",
+  "name": "DnsLens",
+  "version": "1.0.0",
+  "author": "Yann Talhouarne",
+  "license": "MIT",
+  "description": "Unified AdGuard Home and Pi-hole (v6 & v5) DNS cockpit for Omarchy: blocked-query telemetry, searchable query log, top domains & clients, and guarded temporary pause with bar countdown",
+  "homepage": "https://github.com/yanntalhouarne/omarchy-dns-lens",
+  "repository": "https://github.com/yanntalhouarne/omarchy-dns-lens",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "DnsLens",
+    "description": "Monitor AdGuard Home or Pi-hole (v6 & v5) blocked DNS telemetry, searchable query logs, top domains/clients, and guarded 5m/15m/30m pause blocking from the Omarchy bar over strict HTTPS with TOFU TLS pinning",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  },
+  "settings": {
+    "defaults": {
+      "barDisplay": "icon",
+      "refreshIntervalSec": 20,
+      "readOnlyMode": false
+    },
+    "schema": [
+      {
+        "key": "barDisplay",
+        "type": "enum",
+        "label": "Bar indicator style",
+        "description": "Choose between a compact status-tinted icon or a detailed pill showing blocked percentage or pause countdown.",
+        "defaultValue": "icon",
+        "options": [
+          { "value": "icon", "label": "Compact icon only (amber when blocking is paused)" },
+          { "value": "pill", "label": "Detailed pill (show blocked % or pause countdown)" }
+        ]
+      },
+      {
+        "key": "refreshIntervalSec",
+        "type": "integer",
+        "label": "Poll interval (seconds)",
+        "description": "How often DnsLens refreshes DNS statistics and protection status.",
+        "defaultValue": 20,
+        "min": 10,
+        "max": 300
+      },
+      {
+        "key": "readOnlyMode",
+        "type": "boolean",
+        "label": "Read-only mode",
+        "description": "Hide Pause/Resume protection controls and refuse all mutating API calls.",
+        "defaultValue": false
+      }
+    ]
+  }
+}
