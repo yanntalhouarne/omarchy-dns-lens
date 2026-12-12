@@ -26,48 +26,58 @@ assert.equal(M.sanitizeWebUrl("https://dns.local:3000"), "https://dns.local:3000
 assert.equal(M.sanitizeWebUrl("http://dns.local"), "")
 assert.equal(M.sanitizeWebUrl("https://user:pass@dns.local"), "")
 
-// 2. Action-bound Pause / Resume confirmation & state-flip safety
-const arm5 = M.resolveProtectionConfirm("", true, false, 300)
+// 2. Server- & action-bound Pause / Resume confirmation & state-flip safety
+const dnsA = "https://dns-a.local"
+const dnsB = "https://dns-b.local"
+const arm5 = M.resolveProtectionConfirm("", dnsA, true, false, 300)
 assert.equal(arm5.execute, false)
-assert.equal(arm5.nextArmedKey, "pause:300")
+assert.equal(arm5.nextArmedKey, "pause:https://dns-a.local:443:300")
 // Clicking a different duration (15m) must re-arm, NEVER execute!
-const switch15 = M.resolveProtectionConfirm(arm5.nextArmedKey, true, false, 900)
+const switch15 = M.resolveProtectionConfirm(arm5.nextArmedKey, dnsA, true, false, 900)
 assert.equal(switch15.execute, false)
-assert.equal(switch15.nextArmedKey, "pause:900")
+assert.equal(switch15.nextArmedKey, "pause:https://dns-a.local:443:900")
+// Switching server must re-arm for dnsB, NEVER execute on dnsA key!
+const switchSrvProt = M.resolveProtectionConfirm(arm5.nextArmedKey, dnsB, true, false, 300)
+assert.equal(switchSrvProt.execute, false)
+assert.equal(switchSrvProt.nextArmedKey, "pause:https://dns-b.local:443:300")
 // If live protection flipped to paused before second click, MUST reject & clear!
-const flipped = M.resolveProtectionConfirm(arm5.nextArmedKey, false, false, 300)
+const flipped = M.resolveProtectionConfirm(arm5.nextArmedKey, dnsA, false, false, 300)
 assert.equal(flipped.execute, false)
 assert.equal(flipped.nextArmedKey, "")
-// Matching state & key executes
-const exec5 = M.resolveProtectionConfirm(arm5.nextArmedKey, true, false, 300)
+// Matching server, state & key executes
+const exec5 = M.resolveProtectionConfirm(arm5.nextArmedKey, dnsA, true, false, 300)
 assert.equal(exec5.execute, true)
 assert.equal(exec5.nextArmedKey, "")
 
-// 2b. Action-bound Query Log Allow/Block confirmation & stale-state rejection
-const armAllow = M.resolveDomainRuleConfirm("", "ads.example.com", true, "allow")
+// 2b. Server- & action-bound Query Log Allow/Block confirmation & stale-state rejection
+const armAllow = M.resolveDomainRuleConfirm("", dnsA, "ads.example.com", true, "allow")
 assert.equal(armAllow.execute, false)
-assert.equal(armAllow.nextArmedKey, "rule:ads.example.com:allow")
+assert.equal(armAllow.nextArmedKey, "rule:https://dns-a.local:443:ads.example.com:allow")
 // Clicking a different domain re-arms instead of executing
-const switchDom = M.resolveDomainRuleConfirm(armAllow.nextArmedKey, "track.example.com", true, "allow")
+const switchDom = M.resolveDomainRuleConfirm(armAllow.nextArmedKey, dnsA, "track.example.com", true, "allow")
 assert.equal(switchDom.execute, false)
-assert.equal(switchDom.nextArmedKey, "rule:track.example.com:allow")
+assert.equal(switchDom.nextArmedKey, "rule:https://dns-a.local:443:track.example.com:allow")
+// Switching server re-arms instead of executing
+const switchSrvRule = M.resolveDomainRuleConfirm(armAllow.nextArmedKey, dnsB, "ads.example.com", true, "allow")
+assert.equal(switchSrvRule.execute, false)
+assert.equal(switchSrvRule.nextArmedKey, "rule:https://dns-b.local:443:ads.example.com:allow")
 // If domain state flipped to allowed before second click, MUST reject & clear
-const staleAllow = M.resolveDomainRuleConfirm(armAllow.nextArmedKey, "ads.example.com", false, "allow")
+const staleAllow = M.resolveDomainRuleConfirm(armAllow.nextArmedKey, dnsA, "ads.example.com", false, "allow")
 assert.equal(staleAllow.execute, false)
 assert.equal(staleAllow.nextArmedKey, "")
-// Matching state & key executes
-const execAllow = M.resolveDomainRuleConfirm(armAllow.nextArmedKey, "ads.example.com", true, "allow")
+// Matching server, state & key executes
+const execAllow = M.resolveDomainRuleConfirm(armAllow.nextArmedKey, dnsA, "ads.example.com", true, "allow")
 assert.equal(execAllow.execute, true)
 assert.equal(execAllow.nextArmedKey, "")
 // Blocking an already-blocked domain is rejected
-const dupBlk = M.resolveDomainRuleConfirm("", "ads.example.com", true, "block")
+const dupBlk = M.resolveDomainRuleConfirm("", dnsA, "ads.example.com", true, "block")
 assert.equal(dupBlk.execute, false)
 assert.equal(dupBlk.nextArmedKey, "")
 // Blocking an allowed domain arms then executes
-const armBlk = M.resolveDomainRuleConfirm("", "api.github.com", false, "block")
+const armBlk = M.resolveDomainRuleConfirm("", dnsA, "api.github.com", false, "block")
 assert.equal(armBlk.execute, false)
-assert.equal(armBlk.nextArmedKey, "rule:api.github.com:block")
-assert.equal(M.resolveDomainRuleConfirm(armBlk.nextArmedKey, "api.github.com", false, "block").execute, true)
+assert.equal(armBlk.nextArmedKey, "rule:https://dns-a.local:443:api.github.com:block")
+assert.equal(M.resolveDomainRuleConfirm(armBlk.nextArmedKey, dnsA, "api.github.com", false, "block").execute, true)
 
 // 3. Query filtering, 24h demo sparkline & tooltip neutralization
 const demo = M.buildDemoState()

@@ -282,49 +282,61 @@ class DnsHelperTests(unittest.TestCase):
                 self.assertTrue(ag["queries"][0]["blocked"])
                 self.assertFalse(ag["queries"][1]["blocked"])
 
-                # 3b. AdGuard Home domain allow/block rule (with read-only & validation guards)
-                self.assertFalse(dh.cmd_domain_rule("ads.example.com", "allow", read_only=True, cfg_path=cfg)["ok"])
-                self.assertFalse(dh.cmd_domain_rule("not a domain!", "allow", read_only=False, cfg_path=cfg)["ok"])
-                self.assertFalse(dh.cmd_domain_rule("ads.example.com", "delete", read_only=False, cfg_path=cfg)["ok"])
-                r_allow = dh.cmd_domain_rule("ads.example.com", "allow", read_only=False, cfg_path=cfg)
+                # 3b. AdGuard Home domain allow/block rule (with read-only, origin & validation guards)
+                srv_url = f"https://127.0.0.1:{port}"
+                spy_url = f"https://127.0.0.1:{spy_port}"
+                self.assertFalse(dh.cmd_domain_rule("ads.example.com", "allow", expected_url=srv_url, read_only=True, cfg_path=cfg)["ok"])
+                self.assertFalse(dh.cmd_domain_rule("not a domain!", "allow", expected_url=srv_url, read_only=False, cfg_path=cfg)["ok"])
+                self.assertFalse(dh.cmd_domain_rule("ads.example.com", "delete", expected_url=srv_url, read_only=False, cfg_path=cfg)["ok"])
+                self.assertFalse(dh.cmd_domain_rule("ads.example.com", "allow", expected_url="", read_only=False, cfg_path=cfg)["ok"])
+                wrong_rule = dh.cmd_domain_rule("ads.example.com", "allow", expected_url=spy_url, read_only=False, cfg_path=cfg)
+                self.assertFalse(wrong_rule["ok"])
+                self.assertTrue(wrong_rule.get("staleOrigin"))
+                stale_snap = dh.cmd_snapshot(full=True, expected_url=spy_url, cfg_path=cfg)
+                self.assertFalse(stale_snap["ok"])
+                self.assertTrue(stale_snap.get("staleOrigin"))
+                r_allow = dh.cmd_domain_rule("ads.example.com", "allow", expected_url=srv_url, read_only=False, cfg_path=cfg)
                 self.assertTrue(r_allow["ok"], r_allow)
                 self.assertIn("@@||ads.example.com^", MockDnsHandler.adguard_rules)
-                r_block = dh.cmd_domain_rule("ads.example.com", "block", read_only=False, cfg_path=cfg)
+                r_block = dh.cmd_domain_rule("ads.example.com", "block", expected_url=srv_url, read_only=False, cfg_path=cfg)
                 self.assertTrue(r_block["ok"], r_block)
                 self.assertIn("||ads.example.com^", MockDnsHandler.adguard_rules)
                 self.assertNotIn("@@||ads.example.com^", MockDnsHandler.adguard_rules)
 
                 # 4. Origin change with blank secret MUST fail locally & NEVER hit spy server!
                 spy_res = dh.cmd_save_config(
-                    {"provider": "adguard", "url": f"https://127.0.0.1:{spy_port}", "username": "admin", "secret": ""},
+                    {"provider": "adguard", "url": spy_url, "username": "admin", "secret": ""},
                     cfg_path=cfg,
                 )
                 self.assertFalse(spy_res["ok"])
                 self.assertEqual(spy_hits, [])
 
-                # 5. Read-only mode & invalid duration refused; valid pause 300s & resume 0s work
-                ro = dh.cmd_set_protection(300, read_only=True, cfg_path=cfg)
+                # 5. Read-only mode, wrong origin & invalid duration refused; valid pause 300s & resume 0s work
+                ro = dh.cmd_set_protection(300, expected_url=srv_url, read_only=True, cfg_path=cfg)
                 self.assertFalse(ro["ok"])
-                bad_d = dh.cmd_set_protection(999, read_only=False, cfg_path=cfg)
+                bad_d = dh.cmd_set_protection(999, expected_url=srv_url, read_only=False, cfg_path=cfg)
                 self.assertFalse(bad_d["ok"])
-                paused = dh.cmd_set_protection(300, read_only=False, cfg_path=cfg)
+                bad_o = dh.cmd_set_protection(300, expected_url=spy_url, read_only=False, cfg_path=cfg)
+                self.assertFalse(bad_o["ok"])
+                self.assertTrue(bad_o.get("staleOrigin"))
+                paused = dh.cmd_set_protection(300, expected_url=srv_url, read_only=False, cfg_path=cfg)
                 self.assertTrue(paused["ok"], paused)
                 self.assertFalse(paused["protection"]["enabled"])
                 self.assertEqual(paused["protection"]["pauseRemainingSec"], 300)
-                resumed = dh.cmd_set_protection(0, read_only=False, cfg_path=cfg)
+                resumed = dh.cmd_set_protection(0, expected_url=srv_url, read_only=False, cfg_path=cfg)
                 self.assertTrue(resumed["ok"])
                 self.assertTrue(resumed["protection"]["enabled"])
 
                 # 6. Pi-hole v6 & v5 adapters work cleanly
                 ph6 = dh.cmd_save_config(
-                    {"provider": "pihole6", "url": f"https://127.0.0.1:{port}", "secret": "ph6-secret", "pinnedCertSha256": cert_sha},
+                    {"provider": "pihole6", "url": srv_url, "secret": "ph6-secret", "pinnedCertSha256": cert_sha},
                     cfg_path=cfg,
                 )
                 self.assertTrue(ph6["ok"], ph6)
                 self.assertEqual(ph6["stats"]["queriesTotal"], 2000)
                 self.assertEqual(len(ph6["hourly"]), 24)
                 self.assertEqual(ph6["topBlocked"][0]["name"], "track.example.com")
-                r_ph6 = dh.cmd_domain_rule("track.example.com", "allow", read_only=False, cfg_path=cfg)
+                r_ph6 = dh.cmd_domain_rule("track.example.com", "allow", expected_url=srv_url, read_only=False, cfg_path=cfg)
                 self.assertTrue(r_ph6["ok"], r_ph6)
                 self.assertIn(("/api/domains/allow/exact", "track.example.com"), MockDnsHandler.pihole6_rules)
 

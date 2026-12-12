@@ -56,9 +56,9 @@ Item {
   signal saveConfigRequested(string provider, string url, string username, string secret)
   signal trustCertRequested()
   signal disconnectRequested()
-  signal setProtectionRequested(int durationSec)
+  signal setProtectionRequested(string serverUrl, int durationSec)
   signal pasteSecretRequested()
-  signal domainRuleRequested(string domain, string action)
+  signal domainRuleRequested(string serverUrl, string domain, string action)
   signal openWebRequested(string url)
 
   implicitWidth: Style.space(556)
@@ -76,11 +76,17 @@ Item {
   readonly property color inputBg: Qt.rgba(fg.r, fg.g, fg.b, 0.06)
 
   readonly property bool showSetupDrawer: setupOpen || !configured
+  readonly property string displayedServerUrl: String((serverInfo && serverInfo.url) || "")
   readonly property bool protEnabled: !(protectionInfo && protectionInfo.enabled === false)
   readonly property var filteredQueries: Model.filterQueries(queriesList, querySearch, queryFilter)
 
   onSavedProviderChanged: if (savedProvider) selectedProvider = savedProvider
-  onSavedUrlChanged: if (savedUrl && !urlInput.text) urlInput.text = savedUrl
+  onSavedUrlChanged: {
+    armedProtKey = ""
+    armedRuleKey = ""
+    if (savedUrl && !urlInput.text) urlInput.text = savedUrl
+  }
+  onServerInfoChanged: { armedProtKey = ""; armedRuleKey = "" }
   onSavedUsernameChanged: if (savedUsername && !userInput.text) userInput.text = savedUsername
   onProtectionInfoChanged: armedProtKey = ""
   onQueriesListChanged: armedRuleKey = ""
@@ -102,18 +108,20 @@ Item {
   }
 
   function _handleProtClick(intendedEnabled, durationSec) {
-    var res = Model.resolveProtectionConfirm(armedProtKey, protEnabled, intendedEnabled, durationSec)
+    var srvUrl = displayedServerUrl
+    var res = Model.resolveProtectionConfirm(armedProtKey, srvUrl, protEnabled, intendedEnabled, durationSec)
     armedProtKey = res.nextArmedKey
     if (res.execute) {
-      popup.setProtectionRequested(intendedEnabled ? 0 : durationSec)
+      popup.setProtectionRequested(srvUrl, intendedEnabled ? 0 : durationSec)
     }
   }
 
   function _handleRuleClick(domain, isBlocked, action) {
-    var res = Model.resolveDomainRuleConfirm(armedRuleKey, domain, isBlocked, action)
+    var srvUrl = displayedServerUrl
+    var res = Model.resolveDomainRuleConfirm(armedRuleKey, srvUrl, domain, isBlocked, action)
     armedRuleKey = res.nextArmedKey
     if (res.execute) {
-      popup.domainRuleRequested(domain, action)
+      popup.domainRuleRequested(srvUrl, domain, action)
     }
   }
 
@@ -856,7 +864,7 @@ Item {
                 : []
               delegate: Button {
                 required property var modelData
-                readonly property bool armed: popup.armedProtKey === Model.protectionConfirmKey(false, modelData.dur)
+                readonly property bool armed: popup.armedProtKey === Model.protectionConfirmKey(popup.displayedServerUrl, false, modelData.dur)
                 text: armed ? strings.t("action.confirmPause").arg(modelData.mins) : modelData.label
                 fontSize: Math.max(9, Style.font.caption - 1)
                 bordered: true
@@ -872,7 +880,7 @@ Item {
             // When paused: show guarded Resume button
             Button {
               visible: !popup.protEnabled
-              readonly property bool armed: popup.armedProtKey === Model.protectionConfirmKey(true, 0)
+              readonly property bool armed: popup.armedProtKey === Model.protectionConfirmKey(popup.displayedServerUrl, true, 0)
               text: armed ? strings.t("action.confirmResume") : strings.t("action.resume")
               fontSize: Math.max(9, Style.font.caption - 1)
               bordered: true
@@ -1003,7 +1011,7 @@ Item {
               required property var modelData
               readonly property color stCol: modelData.blocked ? popup.critCol : popup.okCol
               readonly property string ruleAction: modelData.blocked ? "allow" : "block"
-              readonly property bool ruleArmed: popup.armedRuleKey === Model.domainRuleConfirmKey(modelData.domain, ruleAction)
+              readonly property bool ruleArmed: popup.armedRuleKey === Model.domainRuleConfirmKey(popup.displayedServerUrl, modelData.domain, ruleAction)
               width: qCol.width
               height: Style.space(36)
               radius: Math.max(2, popup._cardRadius() - 2)

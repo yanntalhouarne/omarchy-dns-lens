@@ -69,38 +69,51 @@ function formatCountdown(sec) {
   return r + "s"
 }
 
-// Strict action-bound confirmation for Pause (300/900/1800) or Resume (0).
-function protectionConfirmKey(intendedEnabled, durationSec) {
+function normalizeOriginKey(raw) {
+  var s = String(raw || "").trim()
+  var m = /^https:\/\/(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?(?:\/|$)/.exec(s)
+  if (!m) return ""
+  var host = m[1].toLowerCase()
+  var port = m[2] ? Number(m[2]) : 443
+  if (!(port >= 1 && port <= 65535)) return ""
+  return "https://" + host + ":" + port
+}
+
+// Strict server- & action-bound confirmation for Pause (300/900/1800) or Resume (0).
+function protectionConfirmKey(serverUrl, intendedEnabled, durationSec) {
+  var orig = normalizeOriginKey(serverUrl)
+  if (!orig) return ""
   var d = Math.round(Number(durationSec) || 0)
-  if (intendedEnabled) return "resume:0"
-  if (d === 300 || d === 900 || d === 1800) return "pause:" + d
+  if (intendedEnabled) return "resume:" + orig + ":0"
+  if (d === 300 || d === 900 || d === 1800) return "pause:" + orig + ":" + d
   return ""
 }
 
-function resolveProtectionConfirm(armedKey, currentlyEnabled, intendedEnabled, durationSec) {
+function resolveProtectionConfirm(armedKey, serverUrl, currentlyEnabled, intendedEnabled, durationSec) {
   // Never confirm a no-op if protection state flipped between clicks
   if (Boolean(currentlyEnabled) === Boolean(intendedEnabled)) {
     return { execute: false, nextArmedKey: "" }
   }
-  var key = protectionConfirmKey(intendedEnabled, durationSec)
+  var key = protectionConfirmKey(serverUrl, intendedEnabled, durationSec)
   if (!key) return { execute: false, nextArmedKey: "" }
   if (armedKey === key) return { execute: true, nextArmedKey: "" }
   return { execute: false, nextArmedKey: key }
 }
 
-function domainRuleConfirmKey(domain, action) {
+function domainRuleConfirmKey(serverUrl, domain, action) {
+  var orig = normalizeOriginKey(serverUrl)
   var d = String(domain || "").trim().toLowerCase().replace(/\.+$/, "")
   var act = String(action || "").trim().toLowerCase()
-  if (!d || (act !== "allow" && act !== "block")) return ""
-  return "rule:" + d + ":" + act
+  if (!orig || !d || (act !== "allow" && act !== "block")) return ""
+  return "rule:" + orig + ":" + d + ":" + act
 }
 
-function resolveDomainRuleConfirm(armedKey, domain, isBlocked, action) {
+function resolveDomainRuleConfirm(armedKey, serverUrl, domain, isBlocked, action) {
   var act = String(action || "").trim().toLowerCase()
   // Only allow unblocking a blocked domain or blocking an allowed domain
   if (act === "allow" && !isBlocked) return { execute: false, nextArmedKey: "" }
   if (act === "block" && isBlocked) return { execute: false, nextArmedKey: "" }
-  var key = domainRuleConfirmKey(domain, act)
+  var key = domainRuleConfirmKey(serverUrl, domain, act)
   if (!key) return { execute: false, nextArmedKey: "" }
   if (armedKey === key) return { execute: true, nextArmedKey: "" }
   return { execute: false, nextArmedKey: key }

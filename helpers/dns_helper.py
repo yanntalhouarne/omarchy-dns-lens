@@ -836,18 +836,30 @@ def cmd_read_secret_clipboard(
     return {"ok": True, "secret": tok}
 
 
-def cmd_domain_rule(domain: str, action: str, read_only: bool = False, cfg_path: str | None = None) -> dict[str, Any]:
+def cmd_domain_rule(
+    domain: str,
+    action: str,
+    expected_url: str = "",
+    read_only: bool = False,
+    cfg_path: str | None = None,
+) -> dict[str, Any]:
     if read_only:
         return {"ok": False, "error": "Read-only mode is enabled."}
     dom = str(domain or "").strip().lower().rstrip(".")
     act = str(action or "").strip().lower()
     if not DOMAIN_RE.match(dom) or act not in ("allow", "block"):
         return {"ok": False, "error": "Invalid domain or rule action."}
+    _, exp_origin = normalize_base_url(expected_url)
+    if not exp_origin:
+        return {"ok": False, "error": "Displayed DNS server origin is required before applying a rule."}
     cfg, warn = read_private_config(cfg_path)
     if warn or not cfg.get("url") or not cfg.get("secret"):
         return {"ok": False, "error": "DNS server is not configured."}
     provider = normalize_provider(str(cfg.get("provider") or ""))
     url = str(cfg["url"])
+    saved_origin = origin_key(url)
+    if not saved_origin or exp_origin != saved_origin:
+        return {"ok": False, "staleOrigin": True, "error": "DNS server changed before rule ran; refresh and confirm again."}
     user = str(cfg.get("username") or "")
     secret = str(cfg["secret"])
     pin = normalize_sha256(str(cfg.get("pinnedCertSha256") or ""))
@@ -939,7 +951,7 @@ def cmd_save_config(payload: dict[str, Any], cfg_path: str | None = None) -> dic
     return snap
 
 
-def cmd_snapshot(full: bool = False, cfg_path: str | None = None) -> dict[str, Any]:
+def cmd_snapshot(full: bool = False, expected_url: str = "", cfg_path: str | None = None) -> dict[str, Any]:
     cfg, warn = read_private_config(cfg_path)
     if warn == "permissive_remediated":
         return {"ok": False, "configured": False, "error": "Config permissions were tightened to 0600; please re-save credentials."}
@@ -950,6 +962,11 @@ def cmd_snapshot(full: bool = False, cfg_path: str | None = None) -> dict[str, A
     pin = normalize_sha256(str(cfg.get("pinnedCertSha256") or ""))
     if not provider or not url or not secret:
         return {"ok": True, "configured": False, "hourly": [], "queries": [], "topBlocked": [], "topClients": [], "stats": {}, "protection": {"enabled": True, "pauseRemainingSec": 0}}
+    if expected_url:
+        _, exp_origin = normalize_base_url(expected_url)
+        saved_origin = origin_key(url)
+        if not exp_origin or not saved_origin or exp_origin != saved_origin:
+            return {"ok": False, "configured": True, "staleOrigin": True, "error": "Configured DNS server changed."}
     try:
         return _fetch_provider_snapshot(provider, url, username, secret, pin, full=full)
     except DnsTlsUntrustedError as exc:
@@ -958,16 +975,27 @@ def cmd_snapshot(full: bool = False, cfg_path: str | None = None) -> dict[str, A
         return {"ok": False, "configured": True, "error": str(exc)}
 
 
-def cmd_set_protection(duration_sec: int, read_only: bool = False, cfg_path: str | None = None) -> dict[str, Any]:
+def cmd_set_protection(
+    duration_sec: int,
+    expected_url: str = "",
+    read_only: bool = False,
+    cfg_path: str | None = None,
+) -> dict[str, Any]:
     if read_only:
         return {"ok": False, "error": "Read-only mode is enabled."}
     if int(duration_sec) not in ALLOWED_PAUSE_DURATIONS:
         return {"ok": False, "error": "Invalid pause duration."}
+    _, exp_origin = normalize_base_url(expected_url)
+    if not exp_origin:
+        return {"ok": False, "error": "Displayed DNS server origin is required before changing protection."}
     cfg, warn = read_private_config(cfg_path)
     if warn or not cfg.get("url") or not cfg.get("secret"):
         return {"ok": False, "error": "DNS server is not configured."}
     provider = normalize_provider(str(cfg.get("provider") or ""))
     url = str(cfg["url"])
+    saved_origin = origin_key(url)
+    if not saved_origin or exp_origin != saved_origin:
+        return {"ok": False, "staleOrigin": True, "error": "DNS server changed before protection update ran; refresh and confirm again."}
     user = str(cfg.get("username") or "")
     secret = str(cfg["secret"])
     pin = normalize_sha256(str(cfg.get("pinnedCertSha256") or ""))
@@ -988,14 +1016,17 @@ def main(argv: list[str]) -> int:
     sub.add_parser("status")
     p_snap = sub.add_parser("snapshot")
     p_snap.add_argument("--full", action="store_true")
+    p_snap.add_argument("--expected-url", default="")
     sub.add_parser("save-config")
     sub.add_parser("clear-config")
     p_prot = sub.add_parser("set-protection")
     p_prot.add_argument("--duration", type=int, required=True)
+    p_prot.add_argument("--expected-url", required=True)
     p_prot.add_argument("--read-only", action="store_true")
     p_rule = sub.add_parser("domain-rule")
     p_rule.add_argument("--domain", required=True)
     p_rule.add_argument("--action", required=True)
+    p_rule.add_argument("--expected-url", required=True)
     p_rule.add_argument("--read-only", action="store_true")
     sub.add_parser("read-secret-clipboard")
 
@@ -1008,7 +1039,7 @@ def main(argv: list[str]) -> int:
     if ns.cmd == "status":
         res = cmd_status()
     elif ns.cmd == "snapshot":
-        res = cmd_snapshot(full=ns.full)
+        res = cmd_snapshot(full=ns.full, expected_url=ns.expected_url)
     elif ns.cmd == "save-config":
         try:
             raw_in = sys.stdin.read(MAX_CONFIG_BYTES)
@@ -1025,9 +1056,9 @@ def main(argv: list[str]) -> int:
         else:
             res = {"ok": False, "configured": os.path.exists(config_file_path()), "error": f"Could not remove saved credentials: {err_del}"}
     elif ns.cmd == "set-protection":
-        res = cmd_set_protection(ns.duration, read_only=ns.read_only)
+        res = cmd_set_protection(ns.duration, expected_url=ns.expected_url, read_only=ns.read_only)
     elif ns.cmd == "domain-rule":
-        res = cmd_domain_rule(ns.domain, ns.action, read_only=ns.read_only)
+        res = cmd_domain_rule(ns.domain, ns.action, expected_url=ns.expected_url, read_only=ns.read_only)
     elif ns.cmd == "read-secret-clipboard":
         res = cmd_read_secret_clipboard()
     else:

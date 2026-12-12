@@ -23,6 +23,7 @@ BarWidget {
 
   property bool configured: false
   property bool pollSuppressed: false
+  property int configEpoch: 0
   property string savedProvider: "adguard"
   property string savedUrl: ""
   property string savedUsername: ""
@@ -135,19 +136,40 @@ BarWidget {
     panel.clearSecretInput()
   }
 
+  function _cancelInFlightOps() {
+    snapshotWatchdog.stop()
+    if (snapshotProc.running) { snapshotProc.running = false; snapshotProc.buf = "" }
+    loadingSnapshot = false
+    protWatchdog.stop()
+    if (protProc.running) { protProc.running = false; protProc.buf = "" }
+    updatingProtection = false
+    ruleWatchdog.stop()
+    if (ruleProc.running) { ruleProc.running = false; ruleProc.buf = "" }
+    updatingRule = false
+  }
+
   function checkStatus() {
     if (demoMode || statusProc.running) return
     statusProc.buf = ""
+    statusProc.reqEpoch = root.configEpoch
     statusProc.command = ["python3", "-B", helperPath, "status"]
     statusProc.running = true
   }
 
   function refreshSnapshot(full) {
-    if (demoMode || !configured || pollSuppressed || snapshotProc.running) return
+    if (demoMode || !configured || pollSuppressed || savingConfig || clearProc.running || snapshotProc.running) return
+    var expUrl = String(savedUrl || (serverInfo && serverInfo.url) || "")
+    var expOrigin = Model.normalizeOriginKey(expUrl)
     loadingSnapshot = true
     snapshotProc.buf = ""
+    snapshotProc.reqEpoch = root.configEpoch
+    snapshotProc.reqOrigin = expOrigin
     var cmd = ["python3", "-B", helperPath, "snapshot"]
     if (full) cmd.push("--full")
+    if (expUrl) {
+      cmd.push("--expected-url")
+      cmd.push(expUrl)
+    }
     snapshotProc.command = cmd
     snapshotProc.running = true
     snapshotWatchdog.restart()
@@ -155,6 +177,8 @@ BarWidget {
 
   function saveConfig(provider, url, username, secret, pinnedSha256) {
     if (demoMode || saveProc.running) return
+    configEpoch++
+    _cancelInFlightOps()
     savingConfig = true
     lastError = ""
     pendingProvider = String(provider || "adguard")
@@ -162,6 +186,7 @@ BarWidget {
     pendingUser = String(username || "").trim()
     pendingSecret = String(secret || "").trim()
     saveProc.buf = ""
+    saveProc.reqEpoch = root.configEpoch
     saveProc.payload = JSON.stringify({
       provider: pendingProvider,
       url: pendingUrl,
@@ -182,12 +207,14 @@ BarWidget {
 
   function disconnectServer() {
     if (demoMode || clearProc.running) return
+    configEpoch++
+    _cancelInFlightOps()
     clearProc.buf = ""
     clearProc.command = ["python3", "-B", helperPath, "clear-config"]
     clearProc.running = true
   }
 
-  function setProtection(durationSec) {
+  function setProtection(expectedServerUrl, durationSec) {
     if (readOnlyMode) return
     var d = Math.round(Number(durationSec) || 0)
     if (demoMode) {
@@ -198,11 +225,22 @@ BarWidget {
       }
       return
     }
-    if (protProc.running) return
+    if (savingConfig || clearProc.running || protProc.running) return
+    var expUrl = String(expectedServerUrl || "").trim()
+    var expOrig = Model.normalizeOriginKey(expUrl)
+    var curOrig = Model.normalizeOriginKey(root.savedUrl)
+    var dispOrig = Model.normalizeOriginKey(root.serverInfo && root.serverInfo.url)
+    if (!expOrig || (curOrig && expOrig !== curOrig) || (dispOrig && expOrig !== dispOrig)) {
+      root.lastError = strings.t("error.requestFailed")
+      root.refreshSnapshot(true)
+      return
+    }
     updatingProtection = true
     lastError = ""
     protProc.buf = ""
-    var cmd = ["python3", "-B", helperPath, "set-protection", "--duration", String(d)]
+    protProc.reqEpoch = root.configEpoch
+    protProc.reqOrigin = expOrig
+    var cmd = ["python3", "-B", helperPath, "set-protection", "--duration", String(d), "--expected-url", expUrl]
     if (readOnlyMode) cmd.push("--read-only")
     protProc.command = cmd
     protProc.running = true
@@ -218,7 +256,7 @@ BarWidget {
     pasteSecretWatchdog.restart()
   }
 
-  function applyDomainRule(domain, action) {
+  function applyDomainRule(expectedServerUrl, domain, action) {
     if (readOnlyMode) return
     var dom = String(domain || "").trim().toLowerCase().replace(/\.+$/, "")
     var act = String(action || "").trim().toLowerCase()
@@ -227,11 +265,22 @@ BarWidget {
       _showToast(act === "allow" ? strings.t("toast.domainAllowed").arg(dom) : strings.t("toast.domainBlocked").arg(dom), false)
       return
     }
-    if (ruleProc.running) return
+    if (savingConfig || clearProc.running || ruleProc.running) return
+    var expUrl = String(expectedServerUrl || "").trim()
+    var expOrig = Model.normalizeOriginKey(expUrl)
+    var curOrig = Model.normalizeOriginKey(root.savedUrl)
+    var dispOrig = Model.normalizeOriginKey(root.serverInfo && root.serverInfo.url)
+    if (!expOrig || (curOrig && expOrig !== curOrig) || (dispOrig && expOrig !== dispOrig)) {
+      root.lastError = strings.t("error.requestFailed")
+      root.refreshSnapshot(true)
+      return
+    }
     updatingRule = true
     lastError = ""
     ruleProc.buf = ""
-    var cmd = ["python3", "-B", helperPath, "domain-rule", "--domain", dom, "--action", act]
+    ruleProc.reqEpoch = root.configEpoch
+    ruleProc.reqOrigin = expOrig
+    var cmd = ["python3", "-B", helperPath, "domain-rule", "--domain", dom, "--action", act, "--expected-url", expUrl]
     if (readOnlyMode) cmd.push("--read-only")
     ruleProc.command = cmd
     ruleProc.running = true
@@ -370,11 +419,15 @@ BarWidget {
   Process {
     id: statusProc
     property string buf: ""
+    property int reqEpoch: -1
     stdout: SplitParser { onRead: function(line) { statusProc.buf += line } }
     onExited: function() {
-      if (!statusProc.buf) return
+      var raw = statusProc.buf
+      statusProc.buf = ""
+      if (statusProc.reqEpoch !== root.configEpoch) return
+      if (!raw) return
       try {
-        var d = JSON.parse(statusProc.buf)
+        var d = JSON.parse(raw)
         if (!d) return
         root.configured = Boolean(d.configured)
         root.savedProvider = String(d.provider || "adguard")
@@ -390,15 +443,24 @@ BarWidget {
   Process {
     id: snapshotProc
     property string buf: ""
+    property int reqEpoch: -1
+    property string reqOrigin: ""
     stdout: SplitParser { onRead: function(line) { snapshotProc.buf += line } }
     onExited: function() {
       snapshotWatchdog.stop()
       root.loadingSnapshot = false
-      if (!snapshotProc.buf) return
+      var raw = snapshotProc.buf
+      snapshotProc.buf = ""
+      if (snapshotProc.reqEpoch !== root.configEpoch) return
+      if (!raw) return
       try {
-        var d = JSON.parse(snapshotProc.buf)
-        if (!d) return
+        var d = JSON.parse(raw)
+        if (!d || d.staleOrigin) return
         if (d.ok) {
+          var resOrig = Model.normalizeOriginKey(d.server && d.server.url)
+          var curOrig = Model.normalizeOriginKey(root.savedUrl)
+          if (snapshotProc.reqOrigin && resOrig && resOrig !== snapshotProc.reqOrigin) return
+          if (curOrig && resOrig && resOrig !== curOrig) return
           root._applySnapshotData(d)
         } else {
           if (d.tlsUntrusted && d.certInfo) {
@@ -415,6 +477,7 @@ BarWidget {
     id: saveProc
     property string buf: ""
     property string payload: ""
+    property int reqEpoch: -1
     stdout: SplitParser { onRead: function(line) { saveProc.buf += line } }
     onStarted: {
       if (stdinEnabled && payload) {
@@ -426,15 +489,19 @@ BarWidget {
     onExited: function() {
       saveWatchdog.stop()
       root.savingConfig = false
-      if (!saveProc.buf) {
+      var raw = saveProc.buf
+      saveProc.buf = ""
+      if (saveProc.reqEpoch !== root.configEpoch) return
+      if (!raw) {
         root.lastError = strings.t("error.requestFailed")
         return
       }
       try {
-        var d = JSON.parse(saveProc.buf)
+        var d = JSON.parse(raw)
         if (!d) return
         if (d.ok) {
           var wasPinned = Boolean(root.untrustedCertInfo)
+          root.configEpoch++
           root.pollSuppressed = false
           root._applySnapshotData(d)
           root.savedUsername = root.pendingUser
@@ -465,6 +532,7 @@ BarWidget {
       var d = null
       try { d = JSON.parse(clearProc.buf || "{}") } catch (e) {}
       if (code === 0 && d && d.ok) {
+        root.configEpoch++
         root.configured = false
         root.pollSuppressed = false
         root.savedUrl = ""
@@ -494,13 +562,22 @@ BarWidget {
   Process {
     id: protProc
     property string buf: ""
+    property int reqEpoch: -1
+    property string reqOrigin: ""
     stdout: SplitParser { onRead: function(line) { protProc.buf += line } }
     onExited: function(code) {
       protWatchdog.stop()
       root.updatingProtection = false
+      var raw = protProc.buf
+      protProc.buf = ""
+      if (protProc.reqEpoch !== root.configEpoch) return
       var d = null
-      try { d = JSON.parse(protProc.buf || "{}") } catch (e) {}
+      try { d = JSON.parse(raw || "{}") } catch (e) {}
       if (code === 0 && d && d.ok) {
+        var resOrig = Model.normalizeOriginKey(d.server && d.server.url)
+        var curOrig = Model.normalizeOriginKey(root.savedUrl)
+        if (protProc.reqOrigin && resOrig && resOrig !== protProc.reqOrigin) return
+        if (curOrig && resOrig && resOrig !== curOrig) return
         root._applySnapshotData(d)
         var dur = Number(d.changedDurationSec) || 0
         if (dur === 0) root._showToast(strings.t("toast.resumed"), false)
@@ -518,13 +595,22 @@ BarWidget {
   Process {
     id: ruleProc
     property string buf: ""
+    property int reqEpoch: -1
+    property string reqOrigin: ""
     stdout: SplitParser { onRead: function(line) { ruleProc.buf += line } }
     onExited: function(code) {
       ruleWatchdog.stop()
       root.updatingRule = false
+      var raw = ruleProc.buf
+      ruleProc.buf = ""
+      if (ruleProc.reqEpoch !== root.configEpoch) return
       var d = null
-      try { d = JSON.parse(ruleProc.buf || "{}") } catch (e) {}
+      try { d = JSON.parse(raw || "{}") } catch (e) {}
       if (code === 0 && d && d.ok) {
+        var resOrig = Model.normalizeOriginKey(d.server && d.server.url)
+        var curOrig = Model.normalizeOriginKey(root.savedUrl)
+        if (ruleProc.reqOrigin && resOrig && resOrig !== ruleProc.reqOrigin) return
+        if (curOrig && resOrig && resOrig !== curOrig) return
         root._applySnapshotData(d)
         var dom = String(d.ruleDomain || "")
         var act = String(d.ruleAction || "")
@@ -701,9 +787,9 @@ BarWidget {
       onSaveConfigRequested: function(prov, u, usr, sec) { root.saveConfig(prov, u, usr, sec, "") }
       onTrustCertRequested: root.trustAndPinCert()
       onDisconnectRequested: root.disconnectServer()
-      onSetProtectionRequested: function(dur) { root.setProtection(dur) }
+      onSetProtectionRequested: function(srvUrl, dur) { root.setProtection(srvUrl, dur) }
       onPasteSecretRequested: root.pasteSecret()
-      onDomainRuleRequested: function(dom, act) { root.applyDomainRule(dom, act) }
+      onDomainRuleRequested: function(srvUrl, dom, act) { root.applyDomainRule(srvUrl, dom, act) }
       onOpenWebRequested: function(u) { root.openWebUrl(u) }
     }
   }
