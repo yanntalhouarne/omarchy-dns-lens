@@ -21,6 +21,11 @@
   "action.resume": "Retomar",
   "action.confirmPause": "Confirmar Pausa %1m",
   "action.confirmResume": "Confirmar Retomada",
+  "action.paste": "Colar",
+  "action.allow": "Permitir",
+  "action.block": "Bloquear",
+  "action.confirmAllow": "Confirmar Permitir",
+  "action.confirmBlock": "Confirmar Bloquear",
   "bar.blockedPct": "%1%",
   "bar.paused": "Pausa %1",
   "bar.idle": "DNS",
@@ -43,6 +48,7 @@
   "overview.blocked": "Bloqueadas",
   "overview.ratio": "% Bloqueado",
   "overview.latency": "Média / Regras",
+  "overview.history24h": "Volume de 24h",
   "overview.statusActive": "Proteção DNS Ativa",
   "overview.statusPaused": "Proteção DNS Pausada (%1 rest.)",
   "overview.readOnly": "Modo somente leitura — controles ocultos",
@@ -60,5 +66,7 @@
   "toast.disconnected": "Credenciais DNS removidas",
   "toast.paused": "Proteção DNS pausada por %1m",
   "toast.resumed": "Proteção DNS retomada",
+  "toast.domainAllowed": "%1 permitido",
+  "toast.domainBlocked": "%1 bloqueado",
   "error.requestFailed": "Não foi possível alcançar o servidor DNS."
 }

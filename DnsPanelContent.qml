@@ -27,6 +27,7 @@ Item {
   property var serverInfo: ({ provider: "adguard", providerLabel: "AdGuard Home", url: "", hostname: "", version: "" })
   property var protectionInfo: ({ enabled: true, pauseRemainingSec: 0 })
   property var statsInfo: ({ queriesTotal: 0, blockedTotal: 0, blockedPct: 0, avgLatencyMs: 0, blocklistDomains: 0 })
+  property var hourlyList: []
   property var queriesList: []
   property var topBlockedList: []
   property var topClientsList: []
@@ -35,6 +36,7 @@ Item {
   property bool loadingSnapshot: false
   property bool savingConfig: false
   property bool updatingProtection: false
+  property bool updatingRule: false
   property string lastError: ""
   property string toastText: ""
   property bool toastIsError: false
@@ -44,6 +46,7 @@ Item {
   property string querySearch: ""
   property string queryFilter: "all" // "all" | "blocked" | "allowed"
   property string armedProtKey: ""
+  property string armedRuleKey: ""
 
   signal tabSelected(string tab)
   signal setupToggled()
@@ -54,6 +57,8 @@ Item {
   signal trustCertRequested()
   signal disconnectRequested()
   signal setProtectionRequested(int durationSec)
+  signal pasteSecretRequested()
+  signal domainRuleRequested(string domain, string action)
   signal openWebRequested(string url)
 
   implicitWidth: Style.space(556)
@@ -78,8 +83,17 @@ Item {
   onSavedUrlChanged: if (savedUrl && !urlInput.text) urlInput.text = savedUrl
   onSavedUsernameChanged: if (savedUsername && !userInput.text) userInput.text = savedUsername
   onProtectionInfoChanged: armedProtKey = ""
-  onActiveTabChanged: armedProtKey = ""
-  onOpenChanged: if (!open) armedProtKey = ""
+  onQueriesListChanged: armedRuleKey = ""
+  onActiveTabChanged: { armedProtKey = ""; armedRuleKey = "" }
+  onOpenChanged: if (!open) { armedProtKey = ""; armedRuleKey = "" }
+
+  function applyPastedSecret(val) {
+    secretInput.text = String(val || "").slice(0, 512)
+  }
+
+  function clearSecretInput() {
+    secretInput.text = ""
+  }
 
   function _cardRadius() {
     var cr = Style.cornerRadius
@@ -93,6 +107,24 @@ Item {
     if (res.execute) {
       popup.setProtectionRequested(intendedEnabled ? 0 : durationSec)
     }
+  }
+
+  function _handleRuleClick(domain, isBlocked, action) {
+    var res = Model.resolveDomainRuleConfirm(armedRuleKey, domain, isBlocked, action)
+    armedRuleKey = res.nextArmedKey
+    if (res.execute) {
+      popup.domainRuleRequested(domain, action)
+    }
+  }
+
+  function _maxHourlyTotal(list) {
+    var arr = Model.toArray(list)
+    var m = 1
+    for (var i = 0; i < arr.length; i++) {
+      var t = Number(arr[i] && arr[i].total) || 0
+      if (t > m) m = t
+    }
+    return m
   }
 
   function _maxCount(list) {
@@ -110,7 +142,7 @@ Item {
     focus: popup.open && !urlInput.activeFocus && !userInput.activeFocus && !secretInput.activeFocus && !qSearchInput.activeFocus
     Keys.onPressed: function(event) {
       if (event.key === Qt.Key_Escape) {
-        if (popup.armedProtKey) { popup.armedProtKey = ""; event.accepted = true }
+        if (popup.armedProtKey || popup.armedRuleKey) { popup.armedProtKey = ""; popup.armedRuleKey = ""; event.accepted = true }
         else { popup.closeRequested(); event.accepted = true }
       } else if (event.key === Qt.Key_1) {
         popup.tabSelected("overview"); event.accepted = true
@@ -441,47 +473,85 @@ Item {
           width: parent.width
           spacing: Style.space(3)
           PlainText { text: strings.t("setup.secretLabel"); color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(9, Style.font.caption - 1) }
-          Rectangle {
+          RowLayout {
             width: parent.width
-            height: Style.space(28)
-            radius: Math.max(2, popup._cardRadius() - 2)
-            color: popup.inputBg
-            border.width: Style.spacing.hairline
-            border.color: secretInput.activeFocus ? popup.accent : popup.cardBorder
-            RowLayout {
-              anchors.fill: parent
-              anchors.leftMargin: Style.space(8)
-              anchors.rightMargin: Style.space(6)
-              spacing: Style.space(6)
-              TextInput {
-                id: secretInput
-                Layout.fillWidth: true
-                color: popup.fg
-                selectionColor: popup.accent
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                echoMode: popup.showSecretPlain ? TextInput.Normal : TextInput.Password
-                clip: true
-                PlainText {
-                  visible: !secretInput.text
-                  anchors.verticalCenter: parent.verticalCenter
-                  text: strings.t("setup.secretPlaceholder")
-                  color: popup.muted
+            spacing: Style.space(5)
+            Rectangle {
+              Layout.fillWidth: true
+              height: Style.space(28)
+              radius: Math.max(2, popup._cardRadius() - 2)
+              color: popup.inputBg
+              border.width: Style.spacing.hairline
+              border.color: secretInput.activeFocus ? popup.accent : popup.cardBorder
+              RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: Style.space(8)
+                anchors.rightMargin: Style.space(6)
+                spacing: Style.space(6)
+                TextInput {
+                  id: secretInput
+                  Layout.fillWidth: true
+                  color: popup.fg
+                  selectionColor: popup.accent
                   font.family: Style.font.family
                   font.pixelSize: Style.font.caption
+                  echoMode: popup.showSecretPlain ? TextInput.Normal : TextInput.Password
+                  maximumLength: 512
+                  clip: true
+                  Keys.onShortcutOverride: function(event) {
+                    if (event.matches(StandardKey.Paste)
+                        || (event.key === Qt.Key_V && (event.modifiers & Qt.ControlModifier))
+                        || (event.key === Qt.Key_Insert && (event.modifiers & Qt.ShiftModifier))) {
+                      event.accepted = true
+                    }
+                  }
+                  Keys.onPressed: function(event) {
+                    if (event.matches(StandardKey.Paste)
+                        || (event.key === Qt.Key_V && (event.modifiers & Qt.ControlModifier))
+                        || (event.key === Qt.Key_Insert && (event.modifiers & Qt.ShiftModifier))) {
+                      event.accepted = true
+                      popup.pasteSecretRequested()
+                    }
+                  }
+                  MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.MiddleButton | Qt.RightButton
+                    onPressed: function(mouse) {
+                      mouse.accepted = true
+                      if (mouse.button === Qt.MiddleButton) popup.pasteSecretRequested()
+                    }
+                  }
+                  PlainText {
+                    visible: !secretInput.text
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: strings.t("setup.secretPlaceholder")
+                    color: popup.muted
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+                PlainText {
+                  text: popup.showSecretPlain ? "󰈉" : "󰈈"
+                  color: popup.muted
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                  MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: popup.showSecretPlain = !popup.showSecretPlain
+                  }
                 }
               }
-              PlainText {
-                text: popup.showSecretPlain ? "󰈉" : "󰈈"
-                color: popup.muted
-                font.family: Style.font.family
-                font.pixelSize: Style.font.bodySmall
-                MouseArea {
-                  anchors.fill: parent
-                  cursorShape: Qt.PointingHandCursor
-                  onClicked: popup.showSecretPlain = !popup.showSecretPlain
-                }
-              }
+            }
+            Button {
+              text: strings.t("action.paste")
+              fontSize: Math.max(9, Style.font.caption - 1)
+              bordered: true
+              horizontalPadding: Style.space(8)
+              verticalPadding: Style.space(3)
+              foreground: popup.accent
+              accent: popup.accent
+              onClicked: popup.pasteSecretRequested()
             }
           }
         }
@@ -621,6 +691,88 @@ Item {
                 color: popup.muted
                 font.family: Style.font.family
                 font.pixelSize: Math.max(8, Style.font.caption - 2)
+              }
+            }
+          }
+        }
+      }
+
+      // 24h Query Volume Sparkline (AdGuard Home & Pi-hole v6)
+      Rectangle {
+        visible: Model.toArray(popup.hourlyList).length >= 2
+        width: parent.width
+        implicitHeight: sparkCol.implicitHeight + Style.space(12)
+        radius: Math.max(2, popup._cardRadius() - 2)
+        color: popup.cardBg
+        border.width: Style.spacing.hairline
+        border.color: popup.cardBorder
+
+        Column {
+          id: sparkCol
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.margins: Style.space(6)
+          spacing: Style.space(5)
+
+          RowLayout {
+            width: parent.width
+            spacing: Style.space(8)
+            PlainText {
+              Layout.fillWidth: true
+              text: strings.t("overview.history24h")
+              color: popup.muted
+              font.family: Style.font.family
+              font.pixelSize: Math.max(8, Style.font.caption - 2)
+              font.bold: true
+            }
+            Row {
+              spacing: Style.space(8)
+              Row {
+                spacing: Style.space(3)
+                Rectangle { width: Style.space(6); height: Style.space(6); radius: 2; color: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.45); anchors.verticalCenter: parent.verticalCenter }
+                PlainText { text: strings.t("queries.allowed"); color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(8, Style.font.caption - 2) }
+              }
+              Row {
+                spacing: Style.space(3)
+                Rectangle { width: Style.space(6); height: Style.space(6); radius: 2; color: popup.critCol; anchors.verticalCenter: parent.verticalCenter }
+                PlainText { text: strings.t("queries.blocked"); color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(8, Style.font.caption - 2) }
+              }
+            }
+          }
+
+          RowLayout {
+            id: sparkRow
+            width: parent.width
+            height: Style.space(34)
+            spacing: Style.space(2)
+            readonly property int maxTotal: popup._maxHourlyTotal(popup.hourlyList)
+
+            Repeater {
+              model: Model.toArray(popup.hourlyList).slice(-24)
+              delegate: Item {
+                required property var modelData
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+
+                Rectangle {
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.bottom: parent.bottom
+                  height: Math.max(2, Math.round(parent.height * Math.min(1, (Number(modelData && modelData.total) || 0) / sparkRow.maxTotal)))
+                  radius: 2
+                  color: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.36)
+                }
+                Rectangle {
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.bottom: parent.bottom
+                  height: (Number(modelData && modelData.blocked) || 0) > 0
+                    ? Math.max(2, Math.round(parent.height * Math.min(1, (Number(modelData.blocked) || 0) / sparkRow.maxTotal)))
+                    : 0
+                  radius: 2
+                  color: popup.critCol
+                }
               }
             }
           }
@@ -850,8 +1002,10 @@ Item {
               id: qRow
               required property var modelData
               readonly property color stCol: modelData.blocked ? popup.critCol : popup.okCol
+              readonly property string ruleAction: modelData.blocked ? "allow" : "block"
+              readonly property bool ruleArmed: popup.armedRuleKey === Model.domainRuleConfirmKey(modelData.domain, ruleAction)
               width: qCol.width
-              height: Style.space(34)
+              height: Style.space(36)
               radius: Math.max(2, popup._cardRadius() - 2)
               color: modelData.blocked ? Qt.rgba(popup.critCol.r, popup.critCol.g, popup.critCol.b, 0.06) : popup.cardBg
               border.width: Style.spacing.hairline
@@ -884,6 +1038,23 @@ Item {
                   color: popup.muted
                   font.family: Style.font.family
                   font.pixelSize: Math.max(8, Style.font.caption - 2)
+                }
+
+                Button {
+                  visible: !popup.readOnlyMode && Boolean(qRow.modelData.domain)
+                  text: qRow.ruleArmed
+                    ? (qRow.modelData.blocked ? strings.t("action.confirmAllow") : strings.t("action.confirmBlock"))
+                    : (qRow.modelData.blocked ? strings.t("action.allow") : strings.t("action.block"))
+                  fontSize: Math.max(8, Style.font.caption - 2)
+                  bordered: true
+                  horizontalPadding: Style.space(6)
+                  verticalPadding: Style.space(1)
+                  foreground: qRow.ruleArmed
+                    ? (qRow.modelData.blocked ? popup.okCol : popup.critCol)
+                    : (qRow.modelData.blocked ? popup.okCol : popup.muted)
+                  accent: qRow.modelData.blocked ? popup.okCol : popup.critCol
+                  enabled: !popup.updatingRule
+                  onClicked: popup._handleRuleClick(qRow.modelData.domain, Boolean(qRow.modelData.blocked), qRow.ruleAction)
                 }
               }
             }

@@ -21,6 +21,11 @@
   "action.resume": "Resume",
   "action.confirmPause": "Confirm Pause %1m",
   "action.confirmResume": "Confirm Resume",
+  "action.paste": "Paste",
+  "action.allow": "Allow",
+  "action.block": "Block",
+  "action.confirmAllow": "Confirm Allow",
+  "action.confirmBlock": "Confirm Block",
   "bar.blockedPct": "%1%",
   "bar.paused": "Paused %1",
   "bar.idle": "DNS",
@@ -43,6 +48,7 @@
   "overview.blocked": "Blocked Today",
   "overview.ratio": "Blocked %",
   "overview.latency": "Avg / Rules",
+  "overview.history24h": "24h Query Volume",
   "overview.statusActive": "DNS Protection Active",
   "overview.statusPaused": "DNS Protection Paused (%1 left)",
   "overview.readOnly": "Read-only mode enabled — protection controls hidden",
@@ -60,5 +66,7 @@
   "toast.disconnected": "Disconnected DNS credentials",
   "toast.paused": "DNS protection paused for %1m",
   "toast.resumed": "DNS protection resumed",
+  "toast.domainAllowed": "Allowed %1",
+  "toast.domainBlocked": "Blocked %1",
   "error.requestFailed": "Could not reach DNS server."
 }

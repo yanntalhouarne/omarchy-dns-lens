@@ -21,6 +21,11 @@
   "action.resume": "Genoptag",
   "action.confirmPause": "Bekræft pause %1m",
   "action.confirmResume": "Bekræft genoptagelse",
+  "action.paste": "Indsæt",
+  "action.allow": "Tillad",
+  "action.block": "Bloker",
+  "action.confirmAllow": "Bekræft tillad",
+  "action.confirmBlock": "Bekræft bloker",
   "bar.blockedPct": "%1%",
   "bar.paused": "Pause %1",
   "bar.idle": "DNS",
@@ -43,6 +48,7 @@
   "overview.blocked": "Blokeret i dag",
   "overview.ratio": "Blokeret %",
   "overview.latency": "Gns. / Regler",
+  "overview.history24h": "24t Forespørgsler",
   "overview.statusActive": "DNS-beskyttelse aktiv",
   "overview.statusPaused": "DNS-beskyttelse pauset (%1 tilbage)",
   "overview.readOnly": "Skrivebeskyttet tilstand — kontrolknapper skjult",
@@ -60,5 +66,7 @@
   "toast.disconnected": "DNS-legitimationsoplysninger fjernet",
   "toast.paused": "DNS-beskyttelse sat på pause i %1m",
   "toast.resumed": "DNS-beskyttelse genoptaget",
+  "toast.domainAllowed": "Tillod %1",
+  "toast.domainBlocked": "Blokerede %1",
   "error.requestFailed": "Kunne ikke nå DNS-serveren."
 }

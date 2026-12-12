@@ -41,6 +41,8 @@ class MockDnsHandler(http.server.BaseHTTPRequestHandler):
     mode = "ok"
     protection_enabled = True
     pause_ms = 0
+    adguard_rules: list[str] = ["||existing.example.com^"]
+    pihole6_rules: list[tuple[str, str]] = []
     received_reqs: list[str] = []
 
     def log_message(self, fmt, *args):
@@ -96,12 +98,22 @@ class MockDnsHandler(http.server.BaseHTTPRequestHandler):
                 "num_dns_queries": 1000,
                 "num_blocked_filtering": 250,
                 "avg_processing_time": 0.0085,
+                "dns_queries": [40 + i for i in range(24)],
+                "blocked_filtering": [10 + (i % 5) for i in range(24)],
                 "top_blocked_domains": [{"ads.example.com": 120}],
                 "top_clients": [{"10.0.0.5": 500}],
             })
+        elif self.path == "/control/filtering/status":
+            if self.headers.get("Cookie") != "agh_session=valid-sid":
+                self._send_json(401, {})
+                return
+            self._send_json(200, {"user_rules": list(self.__class__.adguard_rules)})
         elif self.path.startswith("/control/querylog"):
             self._send_json(200, {
-                "data": [{"question": {"name": "ads.example.com", "type": "A"}, "client": "10.0.0.5", "reason": "FilteredBlackList", "time": "2s"}]
+                "data": [
+                    {"question": {"name": "ads.example.com", "type": "A"}, "client": "10.0.0.5", "reason": "FilteredBlackList", "time": "2s"},
+                    {"question": {"name": "ok.example.com", "type": "A"}, "client": "10.0.0.5", "reason": "NotFilteredWhiteList", "rule": "@@||ok.example.com^", "time": "4s"},
+                ]
             })
         # Pi-hole v6 GET endpoints
         elif self.path == "/api/dns/blocking":
@@ -114,6 +126,8 @@ class MockDnsHandler(http.server.BaseHTTPRequestHandler):
             })
         elif self.path == "/api/stats/summary":
             self._send_json(200, {"queries": {"total": 2000, "blocked": 500, "percent_blocked": 25.0}, "gravity": {"domains_being_blocked": 150000}})
+        elif self.path == "/api/history":
+            self._send_json(200, {"history": [{"total": 100 + i, "blocked": 25} for i in range(24)]})
         elif self.path.startswith("/api/queries"):
             self._send_json(200, {"queries": [{"domain": "track.example.com", "type": "A", "client": {"ip": "10.0.0.9"}, "status": "GRAVITY"}]})
         elif self.path.startswith("/api/stats/top_domains"):
@@ -139,6 +153,10 @@ class MockDnsHandler(http.server.BaseHTTPRequestHandler):
             self.__class__.protection_enabled = bool(d.get("enabled"))
             self.__class__.pause_ms = int(d.get("duration") or 0)
             self._send_json(200, {})
+        elif self.path == "/control/filtering/set_rules":
+            d = json.loads(raw or "{}")
+            self.__class__.adguard_rules = list(d.get("rules") or [])
+            self._send_json(200, {})
         elif self.path == "/api/auth":
             d = json.loads(raw or "{}")
             if d.get("password") == "ph6-secret":
@@ -150,6 +168,10 @@ class MockDnsHandler(http.server.BaseHTTPRequestHandler):
             self.__class__.protection_enabled = bool(d.get("blocking"))
             self.__class__.pause_ms = int(d.get("timer") or 0) * 1000
             self._send_json(200, {})
+        elif self.path in ("/api/domains/allow/exact", "/api/domains/deny/exact"):
+            d = json.loads(raw or "{}")
+            self.__class__.pihole6_rules.append((self.path, str(d.get("domain") or "")))
+            self._send_json(201, {"processed": {"success": [{"item": d.get("domain")}]}})
         elif self.path.startswith("/admin/api.php"):
             self._send_json(200, {
                 "status": "enabled",
@@ -203,6 +225,8 @@ class DnsHelperTests(unittest.TestCase):
             MockDnsHandler.mode = "ok"
             MockDnsHandler.protection_enabled = True
             MockDnsHandler.pause_ms = 0
+            MockDnsHandler.adguard_rules = ["||existing.example.com^"]
+            MockDnsHandler.pihole6_rules = []
             MockDnsHandler.received_reqs = []
             srv, port = _start_https_server(MockDnsHandler, cert_path, key_path)
 
@@ -253,7 +277,22 @@ class DnsHelperTests(unittest.TestCase):
                 self.assertTrue(ag["ok"], ag)
                 self.assertEqual(ag["stats"]["queriesTotal"], 1000)
                 self.assertEqual(ag["stats"]["blockedPct"], 25.0)
-                self.assertEqual(len(ag["queries"]), 1)
+                self.assertEqual(len(ag["hourly"]), 24)
+                self.assertEqual(len(ag["queries"]), 2)
+                self.assertTrue(ag["queries"][0]["blocked"])
+                self.assertFalse(ag["queries"][1]["blocked"])
+
+                # 3b. AdGuard Home domain allow/block rule (with read-only & validation guards)
+                self.assertFalse(dh.cmd_domain_rule("ads.example.com", "allow", read_only=True, cfg_path=cfg)["ok"])
+                self.assertFalse(dh.cmd_domain_rule("not a domain!", "allow", read_only=False, cfg_path=cfg)["ok"])
+                self.assertFalse(dh.cmd_domain_rule("ads.example.com", "delete", read_only=False, cfg_path=cfg)["ok"])
+                r_allow = dh.cmd_domain_rule("ads.example.com", "allow", read_only=False, cfg_path=cfg)
+                self.assertTrue(r_allow["ok"], r_allow)
+                self.assertIn("@@||ads.example.com^", MockDnsHandler.adguard_rules)
+                r_block = dh.cmd_domain_rule("ads.example.com", "block", read_only=False, cfg_path=cfg)
+                self.assertTrue(r_block["ok"], r_block)
+                self.assertIn("||ads.example.com^", MockDnsHandler.adguard_rules)
+                self.assertNotIn("@@||ads.example.com^", MockDnsHandler.adguard_rules)
 
                 # 4. Origin change with blank secret MUST fail locally & NEVER hit spy server!
                 spy_res = dh.cmd_save_config(
@@ -283,7 +322,11 @@ class DnsHelperTests(unittest.TestCase):
                 )
                 self.assertTrue(ph6["ok"], ph6)
                 self.assertEqual(ph6["stats"]["queriesTotal"], 2000)
+                self.assertEqual(len(ph6["hourly"]), 24)
                 self.assertEqual(ph6["topBlocked"][0]["name"], "track.example.com")
+                r_ph6 = dh.cmd_domain_rule("track.example.com", "allow", read_only=False, cfg_path=cfg)
+                self.assertTrue(r_ph6["ok"], r_ph6)
+                self.assertIn(("/api/domains/allow/exact", "track.example.com"), MockDnsHandler.pihole6_rules)
 
                 ph5 = dh.cmd_save_config(
                     {"provider": "pihole5", "url": f"https://127.0.0.1:{port}", "secret": "ph5-token", "pinnedCertSha256": cert_sha},
@@ -310,6 +353,24 @@ class DnsHelperTests(unittest.TestCase):
                 srv.server_close()
                 spy_srv.shutdown()
                 spy_srv.server_close()
+
+    def test_bounded_secret_clipboard(self):
+        ok_res = dh.cmd_read_secret_clipboard(argv_override=[sys.executable, "-c", "print('my-secret pass 123')"])
+        self.assertTrue(ok_res["ok"], ok_res)
+        self.assertEqual(ok_res["secret"], "my-secret pass 123")
+
+        big_res = dh.cmd_read_secret_clipboard(argv_override=[sys.executable, "-c", "print('A' * 1024)"], max_bytes=512)
+        self.assertFalse(big_res["ok"])
+        self.assertIn("size limit", big_res["error"].lower())
+
+        nl_res = dh.cmd_read_secret_clipboard(argv_override=[sys.executable, "-c", "print('line1\\nline2')"])
+        self.assertFalse(nl_res["ok"])
+
+        t0 = time.monotonic()
+        to_res = dh.cmd_read_secret_clipboard(argv_override=[sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.4)
+        self.assertFalse(to_res["ok"])
+        self.assertIn("timed out", to_res["error"].lower())
+        self.assertLess(time.monotonic() - t0, 1.5)
 
 
 if __name__ == "__main__":

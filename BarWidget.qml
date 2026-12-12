@@ -31,6 +31,7 @@ BarWidget {
   property var serverInfo: ({ provider: "adguard", providerLabel: "AdGuard Home", url: "", hostname: "", version: "" })
   property var protectionInfo: ({ enabled: true, pauseRemainingSec: 0 })
   property var statsInfo: ({ queriesTotal: 0, blockedTotal: 0, blockedPct: 0, avgLatencyMs: 0, blocklistDomains: 0 })
+  property var hourlyList: []
   property var queriesList: []
   property var topBlockedList: []
   property var topClientsList: []
@@ -44,6 +45,7 @@ BarWidget {
   property bool loadingSnapshot: false
   property bool savingConfig: false
   property bool updatingProtection: false
+  property bool updatingRule: false
   property string lastError: ""
   property string toastText: ""
   property bool toastIsError: false
@@ -53,6 +55,7 @@ BarWidget {
   readonly property var effectiveServer: (demoMode && demoData) ? demoData.server : serverInfo
   readonly property var effectiveProtection: (demoMode && demoData) ? demoData.protection : protectionInfo
   readonly property var effectiveStats: (demoMode && demoData) ? demoData.stats : statsInfo
+  readonly property var effectiveHourly: (demoMode && demoData) ? demoData.hourly : hourlyList
   readonly property var effectiveQueries: (demoMode && demoData) ? demoData.queries : queriesList
   readonly property var effectiveTopBlocked: (demoMode && demoData) ? demoData.topBlocked : topBlockedList
   readonly property var effectiveTopClients: (demoMode && demoData) ? demoData.topClients : topClientsList
@@ -109,6 +112,7 @@ BarWidget {
     }
     if (d.protection) root.protectionInfo = d.protection
     if (d.stats) root.statsInfo = d.stats
+    root.hourlyList = d.hourly || []
     root.queriesList = d.queries || []
     root.topBlockedList = d.topBlocked || []
     root.topClientsList = d.topClients || []
@@ -128,6 +132,7 @@ BarWidget {
   function close() {
     popupOpen = false
     pendingSecret = ""
+    panel.clearSecretInput()
   }
 
   function checkStatus() {
@@ -204,6 +209,35 @@ BarWidget {
     protWatchdog.restart()
   }
 
+  function pasteSecret() {
+    if (demoMode || pasteSecretProc.running) return
+    lastError = ""
+    pasteSecretProc.buf = ""
+    pasteSecretProc.command = ["python3", "-B", helperPath, "read-secret-clipboard"]
+    pasteSecretProc.running = true
+    pasteSecretWatchdog.restart()
+  }
+
+  function applyDomainRule(domain, action) {
+    if (readOnlyMode) return
+    var dom = String(domain || "").trim().toLowerCase().replace(/\.+$/, "")
+    var act = String(action || "").trim().toLowerCase()
+    if (!dom || (act !== "allow" && act !== "block")) return
+    if (demoMode) {
+      _showToast(act === "allow" ? strings.t("toast.domainAllowed").arg(dom) : strings.t("toast.domainBlocked").arg(dom), false)
+      return
+    }
+    if (ruleProc.running) return
+    updatingRule = true
+    lastError = ""
+    ruleProc.buf = ""
+    var cmd = ["python3", "-B", helperPath, "domain-rule", "--domain", dom, "--action", act]
+    if (readOnlyMode) cmd.push("--read-only")
+    ruleProc.command = cmd
+    ruleProc.running = true
+    ruleWatchdog.restart()
+  }
+
   function openWebUrl(rawUrl) {
     var url = Model.sanitizeWebUrl(rawUrl)
     if (!url) return
@@ -222,11 +256,16 @@ BarWidget {
     snapshotWatchdog.stop()
     saveWatchdog.stop()
     protWatchdog.stop()
+    ruleWatchdog.stop()
+    pasteSecretWatchdog.stop()
+    pendingSecret = ""
     if (statusProc.running) statusProc.running = false
     if (snapshotProc.running) snapshotProc.running = false
     if (saveProc.running) { saveProc.payload = ""; saveProc.stdinEnabled = false; saveProc.running = false }
     if (clearProc.running) clearProc.running = false
     if (protProc.running) protProc.running = false
+    if (ruleProc.running) ruleProc.running = false
+    if (pasteSecretProc.running) pasteSecretProc.running = false
   }
 
   Timer {
@@ -290,6 +329,31 @@ BarWidget {
         protProc.buf = ""
         root.updatingProtection = false
         root.lastError = strings.t("error.requestFailed")
+      }
+    }
+  }
+
+  Timer {
+    id: ruleWatchdog
+    interval: 15000
+    onTriggered: {
+      if (ruleProc.running) {
+        ruleProc.running = false
+        ruleProc.buf = ""
+        root.updatingRule = false
+        root.lastError = strings.t("error.requestFailed")
+      }
+    }
+  }
+
+  Timer {
+    id: pasteSecretWatchdog
+    interval: 4000
+    onTriggered: {
+      if (pasteSecretProc.running) {
+        pasteSecretProc.running = false
+        pasteSecretProc.buf = ""
+        root._showToast(strings.t("error.requestFailed"), true)
       }
     }
   }
@@ -376,6 +440,7 @@ BarWidget {
           root.savedUsername = root.pendingUser
           root.hasSavedSecret = true
           root.pendingSecret = ""
+          panel.clearSecretInput()
           root.setupOpen = false
           var host = (d.server && d.server.hostname) || root.savedUrl
           root._showToast(wasPinned ? strings.t("toast.pinned").arg(host) : strings.t("toast.saved").arg(host), false)
@@ -411,9 +476,11 @@ BarWidget {
         root.serverInfo = ({ provider: "adguard", providerLabel: "AdGuard Home", url: "", hostname: "", version: "" })
         root.protectionInfo = ({ enabled: true, pauseRemainingSec: 0 })
         root.statsInfo = ({ queriesTotal: 0, blockedTotal: 0, blockedPct: 0, avgLatencyMs: 0, blocklistDomains: 0 })
+        root.hourlyList = []
         root.queriesList = []
         root.topBlockedList = []
         root.topClientsList = []
+        panel.clearSecretInput()
         root.lastError = ""
         root.setupOpen = true
         root._showToast(strings.t("toast.disconnected"), false)
@@ -444,6 +511,50 @@ BarWidget {
           root.setupOpen = true
         }
         root.lastError = (d && d.error) ? String(d.error) : strings.t("error.requestFailed")
+      }
+    }
+  }
+
+  Process {
+    id: ruleProc
+    property string buf: ""
+    stdout: SplitParser { onRead: function(line) { ruleProc.buf += line } }
+    onExited: function(code) {
+      ruleWatchdog.stop()
+      root.updatingRule = false
+      var d = null
+      try { d = JSON.parse(ruleProc.buf || "{}") } catch (e) {}
+      if (code === 0 && d && d.ok) {
+        root._applySnapshotData(d)
+        var dom = String(d.ruleDomain || "")
+        var act = String(d.ruleAction || "")
+        if (act === "allow") root._showToast(strings.t("toast.domainAllowed").arg(dom), false)
+        else root._showToast(strings.t("toast.domainBlocked").arg(dom), false)
+      } else {
+        if (d && d.tlsUntrusted && d.certInfo) {
+          root.untrustedCertInfo = d.certInfo
+          root.setupOpen = true
+        }
+        root.lastError = (d && d.error) ? String(d.error) : strings.t("error.requestFailed")
+      }
+    }
+  }
+
+  Process {
+    id: pasteSecretProc
+    property string buf: ""
+    stdout: SplitParser { onRead: function(line) { pasteSecretProc.buf += line } }
+    onExited: function(code) {
+      pasteSecretWatchdog.stop()
+      var d = null
+      try { d = JSON.parse(pasteSecretProc.buf || "{}") } catch (e) {}
+      pasteSecretProc.buf = ""
+      if (code === 0 && d && d.ok && d.secret) {
+        panel.applyPastedSecret(String(d.secret))
+      } else if (d && d.error) {
+        root._showToast(String(d.error), true)
+      } else {
+        root._showToast(strings.t("error.requestFailed"), true)
       }
     }
   }
@@ -569,6 +680,7 @@ BarWidget {
       serverInfo: root.effectiveServer
       protectionInfo: root.effectiveProtection
       statsInfo: root.effectiveStats
+      hourlyList: root.effectiveHourly
       queriesList: root.effectiveQueries
       topBlockedList: root.effectiveTopBlocked
       topClientsList: root.effectiveTopClients
@@ -576,6 +688,7 @@ BarWidget {
       loadingSnapshot: root.loadingSnapshot
       savingConfig: root.savingConfig
       updatingProtection: root.updatingProtection
+      updatingRule: root.updatingRule
       lastError: root.lastError
       toastText: root.toastText
       toastIsError: root.toastIsError
@@ -589,6 +702,8 @@ BarWidget {
       onTrustCertRequested: root.trustAndPinCert()
       onDisconnectRequested: root.disconnectServer()
       onSetProtectionRequested: function(dur) { root.setProtection(dur) }
+      onPasteSecretRequested: root.pasteSecret()
+      onDomainRuleRequested: function(dom, act) { root.applyDomainRule(dom, act) }
       onOpenWebRequested: function(u) { root.openWebUrl(u) }
     }
   }

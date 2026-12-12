@@ -88,6 +88,24 @@ function resolveProtectionConfirm(armedKey, currentlyEnabled, intendedEnabled, d
   return { execute: false, nextArmedKey: key }
 }
 
+function domainRuleConfirmKey(domain, action) {
+  var d = String(domain || "").trim().toLowerCase().replace(/\.+$/, "")
+  var act = String(action || "").trim().toLowerCase()
+  if (!d || (act !== "allow" && act !== "block")) return ""
+  return "rule:" + d + ":" + act
+}
+
+function resolveDomainRuleConfirm(armedKey, domain, isBlocked, action) {
+  var act = String(action || "").trim().toLowerCase()
+  // Only allow unblocking a blocked domain or blocking an allowed domain
+  if (act === "allow" && !isBlocked) return { execute: false, nextArmedKey: "" }
+  if (act === "block" && isBlocked) return { execute: false, nextArmedKey: "" }
+  var key = domainRuleConfirmKey(domain, act)
+  if (!key) return { execute: false, nextArmedKey: "" }
+  if (armedKey === key) return { execute: true, nextArmedKey: "" }
+  return { execute: false, nextArmedKey: key }
+}
+
 function filterQueries(list, query, mode) {
   var arr = toArray(list)
   var q = String(query || "").trim().toLowerCase()
@@ -163,6 +181,14 @@ function buildDemoState() {
       avgLatencyMs: 9.4,
       blocklistDomains: 184200
     },
+    hourly: [
+      { total: 820, blocked: 190 }, { total: 640, blocked: 140 }, { total: 510, blocked: 120 }, { total: 490, blocked: 110 },
+      { total: 540, blocked: 130 }, { total: 780, blocked: 180 }, { total: 1240, blocked: 310 }, { total: 1890, blocked: 460 },
+      { total: 2420, blocked: 620 }, { total: 2680, blocked: 690 }, { total: 2510, blocked: 610 }, { total: 2290, blocked: 540 },
+      { total: 2740, blocked: 680 }, { total: 2910, blocked: 740 }, { total: 2640, blocked: 650 }, { total: 2380, blocked: 570 },
+      { total: 2590, blocked: 640 }, { total: 2820, blocked: 710 }, { total: 3120, blocked: 810 }, { total: 2980, blocked: 760 },
+      { total: 2460, blocked: 590 }, { total: 1940, blocked: 460 }, { total: 1420, blocked: 340 }, { total: 1180, blocked: 280 }
+    ],
     queries: [
       { domain: "telemetry.sdk.doubleclick.net", type: "HTTPS", client: "yann-laptop", blocked: true, reason: "FilteredBlackList", time: "2s" },
       { domain: "api.github.com", type: "A", client: "yann-laptop", blocked: false, reason: "NotFilteredNotFound", time: "5s" },

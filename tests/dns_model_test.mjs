@@ -43,8 +43,35 @@ const exec5 = M.resolveProtectionConfirm(arm5.nextArmedKey, true, false, 300)
 assert.equal(exec5.execute, true)
 assert.equal(exec5.nextArmedKey, "")
 
-// 3. Query filtering & tooltip neutralization
+// 2b. Action-bound Query Log Allow/Block confirmation & stale-state rejection
+const armAllow = M.resolveDomainRuleConfirm("", "ads.example.com", true, "allow")
+assert.equal(armAllow.execute, false)
+assert.equal(armAllow.nextArmedKey, "rule:ads.example.com:allow")
+// Clicking a different domain re-arms instead of executing
+const switchDom = M.resolveDomainRuleConfirm(armAllow.nextArmedKey, "track.example.com", true, "allow")
+assert.equal(switchDom.execute, false)
+assert.equal(switchDom.nextArmedKey, "rule:track.example.com:allow")
+// If domain state flipped to allowed before second click, MUST reject & clear
+const staleAllow = M.resolveDomainRuleConfirm(armAllow.nextArmedKey, "ads.example.com", false, "allow")
+assert.equal(staleAllow.execute, false)
+assert.equal(staleAllow.nextArmedKey, "")
+// Matching state & key executes
+const execAllow = M.resolveDomainRuleConfirm(armAllow.nextArmedKey, "ads.example.com", true, "allow")
+assert.equal(execAllow.execute, true)
+assert.equal(execAllow.nextArmedKey, "")
+// Blocking an already-blocked domain is rejected
+const dupBlk = M.resolveDomainRuleConfirm("", "ads.example.com", true, "block")
+assert.equal(dupBlk.execute, false)
+assert.equal(dupBlk.nextArmedKey, "")
+// Blocking an allowed domain arms then executes
+const armBlk = M.resolveDomainRuleConfirm("", "api.github.com", false, "block")
+assert.equal(armBlk.execute, false)
+assert.equal(armBlk.nextArmedKey, "rule:api.github.com:block")
+assert.equal(M.resolveDomainRuleConfirm(armBlk.nextArmedKey, "api.github.com", false, "block").execute, true)
+
+// 3. Query filtering, 24h demo sparkline & tooltip neutralization
 const demo = M.buildDemoState()
+assert.equal(demo.hourly.length, 24)
 assert.equal(M.filterQueries(demo.queries, "", "all").length, 5)
 assert.equal(M.filterQueries(demo.queries, "", "blocked").length, 3)
 assert.equal(M.filterQueries(demo.queries, "", "allowed").length, 2)

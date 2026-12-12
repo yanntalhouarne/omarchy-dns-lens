@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "io.github.yanntalhouarne.dns-lens",
   "name": "DnsLens",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Yann Talhouarne",
   "license": "MIT",
-  "description": "Unified AdGuard Home and Pi-hole (v6 & v5) DNS cockpit for Omarchy: blocked-query telemetry, searchable query log, top domains & clients, and guarded temporary pause with bar countdown",
+  "description": "Unified AdGuard Home and Pi-hole (v6 & v5) DNS cockpit for Omarchy: 24h query sparkline, blocked-query telemetry, searchable query log with 2-click domain Allow/Block, top domains & clients, and guarded temporary pause with bar countdown",
   "homepage": "https://github.com/yanntalhouarne/omarchy-dns-lens",
   "repository": "https://github.com/yanntalhouarne/omarchy-dns-lens",
   "kinds": [

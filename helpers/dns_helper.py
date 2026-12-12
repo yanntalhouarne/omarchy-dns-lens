@@ -25,9 +25,12 @@ import ipaddress
 import json
 import os
 import re
+import selectors
+import shutil
 import socket
 import ssl
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -38,6 +41,8 @@ MAX_CONFIG_BYTES = 64 * 1024
 MAX_BODY_BYTES = 512 * 1024
 DEFAULT_TIMEOUT_SEC = 5.0
 HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$")
+DOMAIN_RE = re.compile(r"^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$")
+SECRET_CLIP_RE = re.compile(r"^[\x20-\x7e]{1,512}$")
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 PROVIDERS = ("adguard", "pihole6", "pihole5")
 ALLOWED_PAUSE_DURATIONS = {0, 300, 900, 1800}
@@ -402,7 +407,8 @@ def _fetch_adguard(base_url: str, username: str, secret: str, pin: str, full: bo
                 continue
             q = item.get("question") if isinstance(item.get("question"), dict) else {}
             reason = str(item.get("reason") or "")
-            blocked = reason.startswith("Filtered") or bool(item.get("rule"))
+            rule_s = str(item.get("rule") or "")
+            blocked = reason.startswith("Filtered") or (not reason and bool(rule_s) and not rule_s.startswith("@@"))
             queries.append({
                 "domain": clean_text(q.get("name") or "", 96),
                 "type": clean_text(q.get("type") or "A", 12),
@@ -432,6 +438,16 @@ def _fetch_adguard(base_url: str, username: str, secret: str, pin: str, full: bo
             for cli, cnt in entry.items():
                 top_clients.append({"name": clean_text(cli, 64), "count": int(cnt or 0)})
 
+    hourly: list[dict[str, int]] = []
+    h_tot = stats_d.get("dns_queries") if isinstance(stats_d.get("dns_queries"), list) else []
+    h_blk = stats_d.get("blocked_filtering") if isinstance(stats_d.get("blocked_filtering"), list) else []
+    if h_tot:
+        n = min(24, len(h_tot))
+        for i in range(len(h_tot) - n, len(h_tot)):
+            t_val = max(0, int(h_tot[i] or 0))
+            b_val = max(0, int(h_blk[i] or 0)) if i < len(h_blk) else 0
+            hourly.append({"total": t_val, "blocked": min(t_val, b_val)})
+
     host = urllib.parse.urlparse(base_url).hostname or "AdGuard"
     return {
         "ok": True,
@@ -455,6 +471,7 @@ def _fetch_adguard(base_url: str, username: str, secret: str, pin: str, full: bo
             "avgLatencyMs": avg_ms,
             "blocklistDomains": 0,
         },
+        "hourly": hourly,
         "queries": queries,
         "topBlocked": top_blocked[:8],
         "topClients": top_clients[:8],
@@ -505,7 +522,19 @@ def _fetch_pihole6(base_url: str, secret: str, pin: str, full: bool) -> dict[str
         queries: list[dict[str, Any]] = []
         top_blocked: list[dict[str, Any]] = []
         top_clients: list[dict[str, Any]] = []
+        hourly: list[dict[str, int]] = []
         if full:
+            st_h, _, raw_h = _https_request(base_url, "/api/history", headers=hdrs, pinned_sha256=pin, timeout_sec=3.0)
+            hd = (_json_loads_safe(raw_h) or {}) if st_h == 200 else {}
+            hlist = hd.get("history") if isinstance(hd.get("history"), list) else []
+            if hlist:
+                step = max(1, len(hlist) // 24)
+                for i in range(0, len(hlist), step):
+                    chunk = hlist[i : i + step]
+                    t_sum = sum(int(c.get("total") or 0) for c in chunk if isinstance(c, dict))
+                    b_sum = sum(int(c.get("blocked") or 0) for c in chunk if isinstance(c, dict))
+                    hourly.append({"total": max(0, t_sum), "blocked": min(max(0, t_sum), max(0, b_sum))})
+                hourly = hourly[-24:]
             st_q, _, raw_q = _https_request(base_url, "/api/queries?length=40", headers=hdrs, pinned_sha256=pin, timeout_sec=4.0)
             qd = (_json_loads_safe(raw_q) or {}) if st_q == 200 else {}
             for item in (qd.get("queries") or [])[:40]:
@@ -562,6 +591,7 @@ def _fetch_pihole6(base_url: str, secret: str, pin: str, full: bool) -> dict[str
             "avgLatencyMs": 0.0,
             "blocklistDomains": int(g_sec.get("domains_being_blocked") or 0),
         },
+        "hourly": hourly,
         "queries": queries,
         "topBlocked": top_blocked[:8],
         "topClients": top_clients[:8],
@@ -630,6 +660,7 @@ def _fetch_pihole5(base_url: str, secret: str, pin: str, full: bool) -> dict[str
             "avgLatencyMs": 0.0,
             "blocklistDomains": int(d.get("domains_being_blocked") or 0),
         },
+        "hourly": [],
         "queries": queries,
         "topBlocked": top_blocked[:8],
         "topClients": top_clients[:8],
@@ -675,6 +706,161 @@ def _set_provider_protection(provider: str, base_url: str, username: str, secret
         st, _, _ = _https_request(base_url, ep, method="POST", headers={"Content-Type": "application/x-www-form-urlencoded"}, body_bytes=form, pinned_sha256=pin)
         if st >= 400:
             raise DnsRequestError(f"Pi-hole v5 blocking update failed (HTTP {st}).")
+
+
+def _apply_provider_domain_rule(provider: str, base_url: str, username: str, secret: str, pin: str, domain: str, action: str) -> None:
+    if provider == "adguard":
+        cookie = _adguard_login(base_url, username, secret, pin)
+        hdrs = {"Cookie": cookie} if cookie else {}
+        st, _, raw = _https_request(base_url, "/control/filtering/status", headers=hdrs, pinned_sha256=pin)
+        if st >= 400:
+            raise DnsRequestError(f"AdGuard Home filtering status failed (HTTP {st}).")
+        cur = _json_loads_safe(raw) or {}
+        rules = [str(r) for r in (cur.get("user_rules") or []) if isinstance(r, str)]
+        allow_rule = f"@@||{domain}^"
+        block_rule = f"||{domain}^"
+        target_rule = allow_rule if action == "allow" else block_rule
+        opposite_rule = block_rule if action == "allow" else allow_rule
+        updated = [r for r in rules if r.strip() not in (target_rule, opposite_rule)]
+        updated.append(target_rule)
+        post_hdrs = {"Content-Type": "application/json"}
+        if cookie:
+            post_hdrs["Cookie"] = cookie
+        st2, _, _ = _https_request(
+            base_url, "/control/filtering/set_rules", method="POST",
+            headers=post_hdrs, body_bytes=json.dumps({"rules": updated}).encode("utf-8"), pinned_sha256=pin,
+        )
+        if st2 >= 400:
+            raise DnsRequestError(f"AdGuard Home rule update failed (HTTP {st2}).")
+    elif provider == "pihole6":
+        sid = _pihole6_auth(base_url, secret, pin)
+        try:
+            ep = "/api/domains/allow/exact" if action == "allow" else "/api/domains/deny/exact"
+            st, _, _ = _https_request(
+                base_url, ep, method="POST",
+                headers={"X-FTL-SID": sid, "Content-Type": "application/json"},
+                body_bytes=json.dumps({"domain": domain, "comment": "Added via DnsLens"}).encode("utf-8"),
+                pinned_sha256=pin,
+            )
+            if st >= 400:
+                raise DnsRequestError(f"Pi-hole v6 domain rule failed (HTTP {st}).")
+        finally:
+            _pihole6_logout(base_url, sid, pin)
+    elif provider == "pihole5":
+        lst = "white" if action == "allow" else "black"
+        form = urllib.parse.urlencode({"auth": secret}).encode("utf-8")
+        ep = f"/admin/api.php?list={lst}&add={urllib.parse.quote(domain, safe='')}"
+        st, _, _ = _https_request(base_url, ep, method="POST", headers={"Content-Type": "application/x-www-form-urlencoded"}, body_bytes=form, pinned_sha256=pin)
+        if st >= 400:
+            raise DnsRequestError(f"Pi-hole v5 domain rule failed (HTTP {st}).")
+
+
+def _run_bounded_clip(argv: list[str], timeout: float = 1.5, max_bytes: int = 512) -> tuple[int, str]:
+    try:
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return 127, ""
+    assert proc.stdout is not None
+    sel = selectors.DefaultSelector()
+    os.set_blocking(proc.stdout.fileno(), False)
+    sel.register(proc.stdout.fileno(), selectors.EVENT_READ)
+    chunks: list[bytes] = []
+    total = 0
+    deadline = time.monotonic() + max(0.3, float(timeout))
+    try:
+        while sel.get_map():
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                proc.kill()
+                proc.wait(timeout=1.0)
+                return 124, ""
+            ev = sel.select(timeout=min(0.15, rem))
+            if not ev:
+                if proc.poll() is not None:
+                    break
+                continue
+            for key, _ in ev:
+                try:
+                    part = os.read(key.fileobj, 4096)
+                except (BlockingIOError, OSError):
+                    part = b""
+                if not part:
+                    sel.unregister(key.fileobj)
+                    continue
+                if total + len(part) > max_bytes:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+                    return 122, ""
+                chunks.append(part)
+                total += len(part)
+        try:
+            rc = proc.wait(timeout=max(0.2, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=1.0)
+            return 124, ""
+        return int(rc), b"".join(chunks).decode("utf-8", errors="replace")
+    finally:
+        sel.close()
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=1.0)
+
+
+def cmd_read_secret_clipboard(
+    argv_override: list[str] | None = None,
+    timeout: float = 1.5,
+    max_bytes: int = 512,
+) -> dict[str, Any]:
+    if argv_override is not None:
+        argv = argv_override
+    else:
+        wl_paste = shutil.which("wl-paste")
+        if not wl_paste:
+            return {"ok": False, "error": "wl-paste is not installed."}
+        argv = [wl_paste, "--no-newline", "--type", "text/plain"]
+    rc, out = _run_bounded_clip(argv, timeout=timeout, max_bytes=max_bytes)
+    if rc == 124:
+        return {"ok": False, "error": "Clipboard read timed out."}
+    if rc == 122:
+        return {"ok": False, "error": "Clipboard content exceeds credential size limit."}
+    if rc != 0:
+        return {"ok": False, "error": "Clipboard is empty or unreadable."}
+    tok = out.strip()
+    if not SECRET_CLIP_RE.match(tok):
+        return {"ok": False, "error": "Clipboard does not contain a valid password or API token."}
+    return {"ok": True, "secret": tok}
+
+
+def cmd_domain_rule(domain: str, action: str, read_only: bool = False, cfg_path: str | None = None) -> dict[str, Any]:
+    if read_only:
+        return {"ok": False, "error": "Read-only mode is enabled."}
+    dom = str(domain or "").strip().lower().rstrip(".")
+    act = str(action or "").strip().lower()
+    if not DOMAIN_RE.match(dom) or act not in ("allow", "block"):
+        return {"ok": False, "error": "Invalid domain or rule action."}
+    cfg, warn = read_private_config(cfg_path)
+    if warn or not cfg.get("url") or not cfg.get("secret"):
+        return {"ok": False, "error": "DNS server is not configured."}
+    provider = normalize_provider(str(cfg.get("provider") or ""))
+    url = str(cfg["url"])
+    user = str(cfg.get("username") or "")
+    secret = str(cfg["secret"])
+    pin = normalize_sha256(str(cfg.get("pinnedCertSha256") or ""))
+    try:
+        _apply_provider_domain_rule(provider, url, user, secret, pin, dom, act)
+        snap = _fetch_provider_snapshot(provider, url, user, secret, pin, full=True)
+        snap["ruleDomain"] = dom
+        snap["ruleAction"] = act
+        return snap
+    except DnsTlsUntrustedError as exc:
+        return {"ok": False, "tlsUntrusted": True, "certInfo": exc.cert_info, "error": str(exc)}
+    except DnsRequestError as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 # ==================== COMMAND HANDLERS ====================
@@ -763,7 +949,7 @@ def cmd_snapshot(full: bool = False, cfg_path: str | None = None) -> dict[str, A
     username = str(cfg.get("username") or "")
     pin = normalize_sha256(str(cfg.get("pinnedCertSha256") or ""))
     if not provider or not url or not secret:
-        return {"ok": True, "configured": False, "queries": [], "topBlocked": [], "topClients": [], "stats": {}, "protection": {"enabled": True, "pauseRemainingSec": 0}}
+        return {"ok": True, "configured": False, "hourly": [], "queries": [], "topBlocked": [], "topClients": [], "stats": {}, "protection": {"enabled": True, "pauseRemainingSec": 0}}
     try:
         return _fetch_provider_snapshot(provider, url, username, secret, pin, full=full)
     except DnsTlsUntrustedError as exc:
@@ -807,6 +993,11 @@ def main(argv: list[str]) -> int:
     p_prot = sub.add_parser("set-protection")
     p_prot.add_argument("--duration", type=int, required=True)
     p_prot.add_argument("--read-only", action="store_true")
+    p_rule = sub.add_parser("domain-rule")
+    p_rule.add_argument("--domain", required=True)
+    p_rule.add_argument("--action", required=True)
+    p_rule.add_argument("--read-only", action="store_true")
+    sub.add_parser("read-secret-clipboard")
 
     try:
         ns = parser.parse_args(argv)
@@ -835,6 +1026,10 @@ def main(argv: list[str]) -> int:
             res = {"ok": False, "configured": os.path.exists(config_file_path()), "error": f"Could not remove saved credentials: {err_del}"}
     elif ns.cmd == "set-protection":
         res = cmd_set_protection(ns.duration, read_only=ns.read_only)
+    elif ns.cmd == "domain-rule":
+        res = cmd_domain_rule(ns.domain, ns.action, read_only=ns.read_only)
+    elif ns.cmd == "read-secret-clipboard":
+        res = cmd_read_secret_clipboard()
     else:
         res = {"ok": False, "error": "Unknown command."}
 

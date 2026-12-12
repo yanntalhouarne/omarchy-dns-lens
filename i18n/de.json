@@ -21,6 +21,11 @@
   "action.resume": "Fortsetzen",
   "action.confirmPause": "Pause %1m bestätigen",
   "action.confirmResume": "Fortsetzen bestätigen",
+  "action.paste": "Einfügen",
+  "action.allow": "Erlauben",
+  "action.block": "Blockieren",
+  "action.confirmAllow": "Erlauben bestätigen",
+  "action.confirmBlock": "Blockieren bestätigen",
   "bar.blockedPct": "%1%",
   "bar.paused": "Pause %1",
   "bar.idle": "DNS",
@@ -43,6 +48,7 @@
   "overview.blocked": "Blockiert heute",
   "overview.ratio": "Blockiert %",
   "overview.latency": "Ø / Regeln",
+  "overview.history24h": "24h-Abfrageverlauf",
   "overview.statusActive": "DNS-Schutz aktiv",
   "overview.statusPaused": "DNS-Schutz pausiert (%1 übrig)",
   "overview.readOnly": "Nur-Lesen-Modus — Schutzsteuerung ausgeblendet",
@@ -60,5 +66,7 @@
   "toast.disconnected": "DNS-Zugangsdaten entfernt",
   "toast.paused": "DNS-Schutz für %1m pausiert",
   "toast.resumed": "DNS-Schutz fortgesetzt",
+  "toast.domainAllowed": "%1 erlaubt",
+  "toast.domainBlocked": "%1 blockiert",
   "error.requestFailed": "DNS-Server nicht erreichbar."
 }

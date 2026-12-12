@@ -21,6 +21,11 @@
   "action.resume": "再開",
   "action.confirmPause": "%1分停止を確認",
   "action.confirmResume": "再開を確認",
+  "action.paste": "貼付",
+  "action.allow": "許可",
+  "action.block": "ブロック",
+  "action.confirmAllow": "許可を確認",
+  "action.confirmBlock": "ブロックを確認",
   "bar.blockedPct": "%1%",
   "bar.paused": "停止 %1",
   "bar.idle": "DNS",
@@ -43,6 +48,7 @@
   "overview.blocked": "ブロック済",
   "overview.ratio": "ブロック率",
   "overview.latency": "平均 / ルール",
+  "overview.history24h": "24時間クエリ推移",
   "overview.statusActive": "DNS 保護は有効です",
   "overview.statusPaused": "DNS 保護を一時停止中 (残り %1)",
   "overview.readOnly": "読み取り専用モード — 一時停止操作は非表示",
@@ -60,5 +66,7 @@
   "toast.disconnected": "DNS 認証情報を削除しました",
   "toast.paused": "DNS 保護を %1分間一時停止しました",
   "toast.resumed": "DNS 保護を再開しました",
+  "toast.domainAllowed": "%1 を許可しました",
+  "toast.domainBlocked": "%1 をブロックしました",
   "error.requestFailed": "DNS サーバーに接続できませんでした。"
 }
